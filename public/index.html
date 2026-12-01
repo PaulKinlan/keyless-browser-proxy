@@ -347,6 +347,13 @@
         <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
         <h2>What You Actually Write With This Pattern</h2>
         <p class="blueprint-intro">Keep static provider secrets out of browser bundles by minting short-lived HMAC-SHA256 session tokens at <code>POST /api/session/mint</code> and enforcing origin allowlists plus atomic SQLite call quotas inside the <code>QuotaLedger</code> Durable Object on every <code>POST /api/proxy/infer</code> call.</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/token-policy.ts" target="_blank" rel="noopener noreferrer">src/token-policy.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+        </div>
       </div>
       <div class="blueprint-compare">
         <div class="blueprint-col">
@@ -386,6 +393,56 @@ const inferRes = await fetch("/api/proxy/infer", {
 });</code></pre>
         </div>
       </div>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end setup linking the mint and inference forms in <code>public/index.html</code>, the <code>KBP+JWT</code> token schema and <code>DEFAULT_ALLOWED_ORIGINS</code> list in <code>src/token-policy.ts</code>, memory-only client fetches in <code>public/app.js</code>, and atomic SQLite <code>QuotaLedger</code> quota decrements in <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;form id="mint-form"&gt;
+  &lt;input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required&gt;
+  &lt;input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required&gt;
+  &lt;button type="submit" id="btn-mint-custom"&gt;Mint Session Token&lt;/button&gt;
+&lt;/form&gt;
+&lt;form id="infer-form"&gt;
+  &lt;select id="select-mode" name="mode"&gt;&lt;option value="risk-audit"&gt;risk-audit&lt;/option&gt;&lt;/select&gt;
+  &lt;textarea id="input-prompt" name="prompt" rows="3" required&gt;Evaluate shipping an API key...&lt;/textarea&gt;
+  &lt;button type="submit" id="btn-run-infer"&gt;Send Proxy Infer (200)&lt;/button&gt;
+&lt;/form&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Concrete Ephemeral Token Payload Schema &amp; Origin Policy (src/token-policy.ts)
+export const DEFAULT_ALLOWED_ORIGINS = [
+  "https://keyless-browser-proxy.kinlan-test.workers.dev",
+  "https://aifoc.us", /^https:\/\/[a-z0-9-]+\.aifoc\.us$/,
+  /^http:\/\/localhost(?::\d{1,5})?$/, /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
+];
+const header = { alg: "HS256", typ: "KBP+JWT" };
+const payload = {
+  jti: crypto.randomUUID(),
+  sid: sessionId,
+  org: origin,
+  max: maxCalls,
+  iat: nowSec,
+  exp: nowSec + ttlSec,
+};
+
+// 3. Page Bootstrap &amp; QuotaLedger Durable Object Wiring (public/app.js + src/worker.ts)
+const minted = await fetch("/api/session/mint", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ maxCalls: 3, ttlSec: 120 }),
+}).then((r) =&gt; r.json());
+state.token = minted.token; // Held in JS memory only; zero Web Storage secrets
+
+await fetch("/api/proxy/infer", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` },
+  body: JSON.stringify({ prompt, mode: "risk-audit" }),
+});
+// src/worker.ts validates isOriginAllowed(requestOrigin), routes unverified.sid to QuotaLedger DO:
+// QuotaLedger.authorizeAndConsume() verifies HS256 + expectedOrigin via verifySessionToken(),
+// then runs atomic SQLite quota consumption (returns 429 quota_exceeded when 0 rows update):
+// UPDATE session_state SET used_calls = used_calls + 1 WHERE id = 1 AND used_calls &lt; max_calls RETURNING used_calls, max_calls</code></pre>
+      </details>
       <details class="blueprint-details" open>
         <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
         <pre class="code-view blueprint-code" tabindex="0"><code>// src/token-policy.ts + src/worker.ts — verify HMAC-SHA256 &amp; origin, then consume 1 call atomically in QuotaLedger
