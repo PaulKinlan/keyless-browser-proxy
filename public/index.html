@@ -43,6 +43,23 @@
       </p>
     </section>
 
+    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+      <div class="why-callout-grid">
+        <div class="why-callout-item">
+          <span class="why-label">Why this exists</span>
+          <p>Client-only web demos face an awkward choice between embedding secret API keys in public browser code or forcing every visitor to create and paste their own credentials.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What it is good for</span>
+          <p>Running an origin-verified edge proxy that issues short-lived HMAC capability tokens whose per-token call budgets are enforced by a Durable Object quota guard.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What to try first</span>
+          <p>Click <strong>Mint 3-Call Token &amp; Run Call</strong> (or set <code>maxCalls</code> to 2 and click <strong>Mint Session Token</strong>) for allowed <code>200</code> calls, click <strong>Exhaust Quota &amp; Trigger 429</strong> to hit the quota cap, and click <strong>Run 403 &amp; 401 Rejection Checks</strong> for origin-mismatch (<code>403</code>) and signature-tamper (<code>401</code>) rejections.</p>
+        </div>
+      </div>
+    </section>
+
     <section aria-labelledby="concepts-heading" class="section-block">
       <h2 id="concepts-heading" class="visually-hidden">Core Architecture Concepts</h2>
       <div class="concept-grid">
