@@ -527,7 +527,7 @@ export default {
         headers.set("X-Content-Type-Options", "nosniff");
         headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
         headers.set("Permissions-Policy", "interest-cohort=()");
-        headers.set("Cache-Control", "public, max-age=60");
+        headers.set("Cache-Control", "public, max-age=0, must-revalidate");
         return new Response(assetResponse.body, {
           status: assetResponse.status,
           statusText: assetResponse.statusText,
