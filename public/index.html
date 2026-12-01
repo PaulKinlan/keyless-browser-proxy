@@ -16,19 +16,19 @@
     <div class="container topbar-inner">
       <nav aria-label="Breadcrumb and references" class="topbar-nav">
         <ul class="breadcrumb-list">
-          <li><a href="https://aifoc.us/" rel="noopener">aifoc.us</a></li>
+          <li><a href="https://aifoc.us/" rel="noopener noreferrer">aifoc.us</a></li>
           <li aria-hidden="true" class="sep">/</li>
-          <li><a href="https://aifoc.us/dangerous/" rel="noopener">dangerous</a></li>
+          <li><a href="https://aifoc.us/dangerous/" rel="noopener noreferrer">dangerous</a></li>
           <li aria-hidden="true" class="sep">&middot;</li>
-          <li><a href="https://aifoc.us/on-device/" rel="noopener">on-device</a></li>
+          <li><a href="https://aifoc.us/on-device/" rel="noopener noreferrer">on-device</a></li>
           <li aria-hidden="true" class="sep">/</li>
           <li class="current-slug">keyless-browser-proxy</li>
         </ul>
       </nav>
       <div class="topbar-links">
-        <a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" rel="noopener">SubtleCrypto.sign()</a>
-        <a href="https://developers.cloudflare.com/durable-objects/" rel="noopener">Durable Objects</a>
-        <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener">GitHub</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" rel="noopener noreferrer">SubtleCrypto.sign()</a>
+        <a href="https://developers.cloudflare.com/durable-objects/" rel="noopener noreferrer">Durable Objects</a>
+        <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener noreferrer">GitHub</a>
         <span class="secret-pill" title="Verified client bundle invariant">Static API keys in browser: <strong>0</strong></span>
       </div>
     </div>
@@ -39,165 +39,248 @@
       <p class="eyebrow">Edge Capability Architecture &middot; WebCrypto + SQLite Durable Objects</p>
       <h1>Keyless Browser Proxy</h1>
       <p class="lead">
-        Browser applications cannot hold static upstream API credentials without exposing them in client bundles and network logs. This prototype keeps zero static keys in the browser or public repository, issuing short-TTL, origin-bound HMAC-SHA256 session tokens enforced by an atomic per-session SQLite <code>QuotaLedger</code> Durable Object.
+        Browser applications cannot hold static upstream API credentials without exposing them in client bundles and network logs. This prototype keeps zero static keys in browser code or Web Storage, issuing short-TTL, origin-bound HMAC-SHA256 session tokens enforced by an atomic per-session SQLite <code>QuotaLedger</code> Durable Object.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+    <section class="why-callout" aria-label="Hypothesis and observable signals">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Why this exists</span>
-          <p>Client-only web demos face an awkward choice between embedding secret API keys in public browser code or forcing every visitor to create and paste their own credentials.</p>
+          <span class="why-label">Hypothesis</span>
+          <p>Origin-verified short-TTL HMAC-SHA256 tokens tracked in an edge SQLite quota ledger allow public pure-frontend web apps to invoke metered capabilities without shipping static secrets in JS or requiring visitors to paste API keys.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What it is good for</span>
-          <p>Running an origin-verified edge proxy that issues short-lived HMAC capability tokens whose per-token call budgets are enforced by a Durable Object quota guard.</p>
+          <span class="why-label">Confirm vs. Falsify</span>
+          <p><strong>Confirm:</strong> same-origin calls succeed within quota (<code>200</code>), while missing/mismatched origins (<code>403</code>), tampered tokens (<code>401</code>), or exhausted caps (<code>429</code>) fail closed in <code>QuotaLedger</code>. <strong>Falsify:</strong> non-browser scripts that forge <code>Origin</code> headers can exhaust anonymous quotas without Turnstile, proof-of-work, or passkey identity binding.</p>
         </div>
         <div class="why-callout-item">
           <span class="why-label">What to try first</span>
-          <p>Click <strong>Mint 3-Call Token &amp; Run Call</strong> (or set <code>maxCalls</code> to 2 and click <strong>Mint Session Token</strong>) for allowed <code>200</code> calls, click <strong>Exhaust Quota &amp; Trigger 429</strong> to hit the quota cap, and click <strong>Run 403 &amp; 401 Rejection Checks</strong> for origin-mismatch (<code>403</code>) and signature-tamper (<code>401</code>) rejections.</p>
+          <p>Run <strong>Try 1</strong> to mint a 3-call token and invoke <code>/api/proxy/infer</code> (<code>200</code>), <strong>Try 2</strong> to exhaust the SQLite quota (<code>429</code>), and <strong>Try 3</strong> to trigger origin-mismatch (<code>403</code>) and 1-byte signature tamper (<code>401</code>).</p>
         </div>
       </div>
     </section>
+
     <nav class="lab-jump-bar" aria-label="Quick section navigation">
-      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; Code &amp; Page Setup</a>
-      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Skip to Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Live Interactive Experiment</a>
+      <a class="jump-pill jump-pill-secondary" href="#architecture">Architecture &amp; Flow</a>
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; How This Is Set Up</a>
     </nav>
-    <section id="developer-code" class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
-      <div class="blueprint-header">
-        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
-        <h2>What You Actually Write With This Pattern</h2>
-        <p class="blueprint-intro">Keep static provider secrets out of browser bundles by minting short-lived HMAC-SHA256 session tokens at <code>POST /api/session/mint</code> and enforcing origin allowlists plus atomic SQLite call quotas inside the <code>QuotaLedger</code> Durable Object on every <code>POST /api/proxy/infer</code> call.</p>
-        <div class="blueprint-files" aria-label="Real implementation source files">
-          <span class="blueprint-files-label">Real source files:</span>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/token-policy.ts" target="_blank" rel="noopener noreferrer">src/token-policy.ts</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
-        </div>
-      </div>
-      <div class="blueprint-compare">
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Anti-pattern: embedding static API keys in client JS or requiring pasted secrets
-const UPSTREAM_KEY = "sk-live-exposed-in-public-bundle";
 
-export async function runPrompt(prompt) {
-  const res = await fetch("https://api.provider.example/v1/infer", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${UPSTREAM_KEY}`, // Extractable from DevTools or JS bundle
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ prompt }),
-  });
-  return res.json();
-}</code></pre>
-        </div>
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// public/app.js — mint origin-bound ephemeral token in memory; zero Web Storage secrets
-const minted = await fetch("/api/session/mint", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ maxCalls: 3, ttlSec: 120 }),
-}).then((r) =&gt; r.json());
-
-// Held only in JS heap state (`state.token`), never written to localStorage
-const inferRes = await fetch("/api/proxy/infer", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${minted.token}`,
-  },
-  body: JSON.stringify({ prompt, mode: "risk-audit" }),
-});</code></pre>
-        </div>
-      </div>
-      <details class="blueprint-details blueprint-setup" open>
-        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
-        <p class="blueprint-setup-note">End-to-end setup linking the mint and inference forms in <code>public/index.html</code>, the <code>KBP+JWT</code> token schema and <code>DEFAULT_ALLOWED_ORIGINS</code> list in <code>src/token-policy.ts</code>, memory-only client fetches in <code>public/app.js</code>, and atomic SQLite <code>QuotaLedger</code> quota decrements in <code>src/worker.ts</code>.</p>
-        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
-&lt;form id="mint-form"&gt;
-  &lt;input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required&gt;
-  &lt;input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required&gt;
-  &lt;button type="submit" id="btn-mint-custom"&gt;Mint Session Token&lt;/button&gt;
-&lt;/form&gt;
-&lt;form id="infer-form"&gt;
-  &lt;select id="select-mode" name="mode"&gt;&lt;option value="risk-audit"&gt;risk-audit&lt;/option&gt;&lt;/select&gt;
-  &lt;textarea id="input-prompt" name="prompt" rows="3" required&gt;Evaluate shipping an API key...&lt;/textarea&gt;
-  &lt;button type="submit" id="btn-run-infer"&gt;Send Proxy Infer (200)&lt;/button&gt;
-&lt;/form&gt;
-&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
-
-// 2. Concrete Ephemeral Token Payload Schema &amp; Origin Policy (src/token-policy.ts)
-export const DEFAULT_ALLOWED_ORIGINS = [
-  "https://keyless-browser-proxy.kinlan-test.workers.dev",
-  "https://aifoc.us", /^https:\/\/[a-z0-9-]+\.aifoc\.us$/,
-  /^http:\/\/localhost(?::\d{1,5})?$/, /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
-];
-const header = { alg: "HS256", typ: "KBP+JWT" };
-const payload = {
-  jti: crypto.randomUUID(),
-  sid: sessionId,
-  org: origin,
-  max: maxCalls,
-  iat: nowSec,
-  exp: nowSec + ttlSec,
-};
-
-// 3. Page Bootstrap &amp; QuotaLedger Durable Object Wiring (public/app.js + src/worker.ts)
-const minted = await fetch("/api/session/mint", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ maxCalls: 3, ttlSec: 120 }),
-}).then((r) =&gt; r.json());
-state.token = minted.token; // Held in JS memory only; zero Web Storage secrets
-
-await fetch("/api/proxy/infer", {
-  method: "POST",
-  headers: { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` },
-  body: JSON.stringify({ prompt, mode: "risk-audit" }),
-});
-// src/worker.ts validates isOriginAllowed(requestOrigin), routes unverified.sid to QuotaLedger DO:
-// QuotaLedger.authorizeAndConsume() verifies HS256 + expectedOrigin via verifySessionToken(),
-// then runs atomic SQLite quota consumption (returns 429 quota_exceeded when 0 rows update):
-// UPDATE session_state SET used_calls = used_calls + 1 WHERE id = 1 AND used_calls &lt; max_calls RETURNING used_calls, max_calls</code></pre>
-      </details>
-      <details class="blueprint-details">
-        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code>// src/token-policy.ts + src/worker.ts — verify HMAC-SHA256 &amp; origin, then consume 1 call atomically in QuotaLedger
-const verification = await verifySessionToken({
-  token: input.token,
-  expectedOrigin: input.requestOrigin, // Returns 403 origin_denied on allowlist or claim mismatch
-  hmacSecret: session.hmac_secret,     // 256-bit secret held inside DO SQLite, never sent to client
-});
-if (!verification.ok) return { ok: false, status: verification.code === "origin_denied" ? 403 : 401 };
-
-const updated = this.ctx.storage.sql
-  .exec("UPDATE session_state SET used_calls = used_calls + 1 WHERE id = 1 AND used_calls &lt; max_calls RETURNING used_calls, max_calls")
-  .toArray();
-if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceeded" };</code></pre>
-      </details>
-      <div class="blueprint-shifts">
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What disappears</span>
-          <p>Shipping static upstream API credentials inside frontend JavaScript bundles or forcing visitors to paste personal secrets before trying an application.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What becomes explicit</span>
-          <p>Server-side <code>DEFAULT_ALLOWED_ORIGINS</code> validation (<code>Origin</code> and <code>Vary: Origin</code>), short-TTL <code>KBP+JWT</code> HMAC-SHA256 tokens, and deterministic <code>401</code>/<code>403</code>/<code>429</code> rejections in <code>audit_log</code>.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>HTTP <code>Origin</code> headers isolate web origins in compliant browsers but do not authenticate non-browser CLI callers; public keyless endpoints still require edge rate limits or client attestation to bound session minting.</p>
-        </div>
-      </div>
-    </section>
     <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
 
-    <section aria-labelledby="concepts-heading" class="section-block">
-      <h2 id="concepts-heading" class="visually-hidden">Core Architecture Concepts</h2>
+    <section aria-labelledby="try-heading" class="section-block">
+      <div class="section-header-row">
+        <h2 id="try-heading">3 Things To Try</h2>
+        <span id="run-status" class="status-badge" role="status" aria-live="polite">Ready &mdash; click an interactive scenario or configure a custom session below.</span>
+      </div>
+      <div class="try-grid">
+        <article class="try-card">
+          <h3>1. Mint 3-Call Session &amp; Run Proxy</h3>
+          <p>
+            Mints a 3-call, 120s TTL token bound to this page's <code>Origin</code>, executes an authorized <code>/api/proxy/infer</code> call, and inspects the incremented DO ledger.
+          </p>
+          <button type="button" id="btn-try-mint-infer" class="btn btn-primary">
+            Mint 3-Call Token &amp; Run Call
+          </button>
+        </article>
+        <article class="try-card">
+          <h3>2. Exhaust Quota to Trigger HTTP 429</h3>
+          <p>
+            Consumes all remaining calls in the active session (or starts a fresh 3-call session) and fires one extra request to trigger atomic <code>429 quota_exceeded</code>.
+          </p>
+          <button type="button" id="btn-try-exhaust" class="btn btn-secondary">
+            Exhaust Quota &amp; Trigger 429
+          </button>
+        </article>
+        <article class="try-card">
+          <h3>3. Origin Mismatch (403) &amp; Tamper (401)</h3>
+          <p>
+            Mints a token bound to <code>https://evil.example</code> and submits it from here (<code>403 origin_denied</code>), then flips 1 signature byte on a valid token (<code>401 invalid_signature</code>).
+          </p>
+          <button type="button" id="btn-try-attacks" class="btn btn-danger-outline">
+            Run 403 &amp; 401 Rejection Checks
+          </button>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="workbench-heading" class="section-block workbench-grid">
+      <h2 id="workbench-heading" class="visually-hidden">Interactive Proxy Workbench</h2>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Session Mint &amp; Proxy Controls</h3>
+          <button
+            type="button"
+            class="info-trigger"
+            popovertarget="origin-note-popover"
+          >
+            Why can't JS forge Origin?
+          </button>
+          <div id="origin-note-popover" popover="auto" class="popover-card">
+            <p>
+              <strong>Fetch Standard Forbidden Header:</strong> Compliant browsers forbid client JavaScript from setting or overriding the HTTP <code>Origin</code> request header inside <code>fetch()</code>. Requests missing both <code>Origin</code> and <code>Referer</code> fail closed with <code>403 origin_denied</code>.
+            </p>
+            <p>
+              To inspect origin rejection inside a live browser tab, this workbench mints a token whose signed <code>org</code> claim is bound to <code>https://evil.example</code> (or attaches <code>X-Claimed-Origin</code>), causing <code>/api/proxy/infer</code> to reject with <code>403 origin_denied</code>. Note the falsify boundary: a non-browser script can still send a forged <code>Origin</code> header over CLI HTTP, so production anonymous quotas require Turnstile, proof-of-work, or passkey identity binding.
+            </p>
+          </div>
+        </div>
+
+        <form id="mint-form" class="control-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="input-max-calls">Session Quota (<code>maxCalls</code>)</label>
+              <input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required>
+            </div>
+            <div class="field">
+              <label for="input-ttl-sec">Token TTL (seconds)</label>
+              <input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required>
+            </div>
+          </div>
+          <div class="button-row">
+            <button type="submit" id="btn-mint-custom" class="btn btn-primary">Mint Session Token</button>
+            <button type="button" id="btn-refresh-ledger" class="btn btn-secondary" disabled>Refresh DO Ledger</button>
+          </div>
+        </form>
+
+        <div class="token-status-box" aria-live="polite">
+          <div class="kv-grid">
+            <div>
+              <span class="kv-label">Session ID (DO key)</span>
+              <code id="val-session-id" class="kv-value">&mdash;</code>
+            </div>
+            <div>
+              <span class="kv-label">Bound Origin (<code>org</code>)</span>
+              <code id="val-bound-origin" class="kv-value">&mdash;</code>
+            </div>
+            <div>
+              <span class="kv-label">Token ID (<code>jti</code>)</span>
+              <code id="val-token-id" class="kv-value">&mdash;</code>
+            </div>
+            <div>
+              <span class="kv-label">TTL Remaining</span>
+              <code id="val-ttl-remaining" class="kv-value">&mdash;</code>
+            </div>
+          </div>
+          <div class="quota-meter-wrap">
+            <div class="quota-meter-labels">
+              <span>Quota Consumption</span>
+              <code id="val-quota-ratio">0 / 0 calls</code>
+            </div>
+            <progress id="quota-progress" value="0" max="1"></progress>
+          </div>
+        </div>
+
+        <form id="infer-form" class="control-form">
+          <div class="field">
+            <label for="select-mode">Downstream Analysis Mode</label>
+            <select id="select-mode" name="mode">
+              <option value="risk-audit">risk-audit &mdash; Detect static-key &amp; storage risks</option>
+              <option value="edge-architecture">edge-architecture &mdash; Evaluate proxy boundary</option>
+              <option value="token-summary">token-summary &mdash; Capability payload digest</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="input-prompt">Inference Prompt Payload</label>
+            <textarea id="input-prompt" name="prompt" rows="3" required>Evaluate shipping an OpenAI API key in browser localStorage versus minting a 120s origin-bound HMAC token backed by a Durable Object quota ledger.</textarea>
+          </div>
+          <div class="button-row wrap">
+            <button type="submit" id="btn-run-infer" class="btn btn-primary" disabled>Send Proxy Infer (200)</button>
+            <button type="button" id="btn-sim-tamper" class="btn btn-secondary" disabled>Tamper 1 Signature Byte (401)</button>
+            <button type="button" id="btn-sim-origin" class="btn btn-secondary">Mint Mismatched Origin (403)</button>
+            <button type="button" id="btn-sim-unauth" class="btn btn-secondary">Send Unauthenticated (401)</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Live <code>QuotaLedger</code> State &amp; Output</h3>
+          <span id="last-http-pill" class="http-pill http-idle">No calls yet</span>
+        </div>
+
+        <div class="output-card" id="downstream-output">
+          <p class="muted-placeholder">
+            Mint a session token or click one of the 3 quick actions above to observe authenticated responses, origin denials, and SQLite quota tracking.
+          </p>
+        </div>
+
+        <div class="audit-section">
+          <div class="section-header-row">
+            <h4>Durable Object SQLite <code>audit_log</code></h4>
+            <span class="mono-meta" id="audit-count">0 events</span>
+          </div>
+          <div class="table-scroll">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Code</th>
+                  <th scope="col">Detail</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr>
+                  <td colspan="4" class="empty-cell">No Durable Object ledger events recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="wire-heading" class="section-block">
+      <h2 id="wire-heading">Wire &amp; Token Inspector</h2>
+      <div class="accordion-stack">
+        <details name="wire" open class="wire-details">
+          <summary>Live HTTP Request &amp; Response Wire Log</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="wire-log-code" data-lang="wire">// Waiting for first HTTP request to /api/session/mint or /api/proxy/infer...</code></pre>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary>Decoded Ephemeral Token (Header &middot; Claims &middot; HMAC-SHA256 Signature)</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="token-decoded-code">// No active session token minted yet.</code></pre>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary>Edge Enforcement Contract (SQLite QuotaLedger Schema &amp; Atomic Debit)</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="contract-code" data-lang="sql">/* Per-session SQLite schema inside QuotaLedger Durable Object */
+CREATE TABLE IF NOT EXISTS session_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  session_id TEXT NOT NULL,
+  hmac_secret TEXT NOT NULL,   -- 256-bit random secret, never returned over HTTP
+  allowed_origin TEXT NOT NULL,
+  max_calls INTEGER NOT NULL,
+  used_calls INTEGER NOT NULL DEFAULT 0,
+  ttl_sec INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+/* Single-statement atomic quota consumption */
+UPDATE session_state
+SET used_calls = used_calls + 1
+WHERE id = 1 AND used_calls &lt; max_calls
+RETURNING used_calls, max_calls;</code></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="architecture" aria-labelledby="diagram-heading" class="section-block">
+      <div class="section-header-row">
+        <h2 id="diagram-heading">Architecture &amp; Runtime Boundary</h2>
+        <span class="mono-meta">Origin verified at edge &middot; HMAC secret locked inside DO SQLite</span>
+      </div>
+
       <div class="concept-grid">
         <article class="concept-card">
           <h3>1. The Problem</h3>
@@ -208,7 +291,7 @@ if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceede
         <article class="concept-card">
           <h3>2. The Goal</h3>
           <p>
-            Keep the client bundle completely keyless while restricting every inference request to a verified web <code>Origin</code>, a short-lived signed capability token, and a strict per-session call ceiling that fails closed on abuse.
+            Keep the client bundle keyless while restricting every inference request to a verified web <code>Origin</code>, a short-lived signed capability token, and a per-session call ceiling that fails closed on abuse.
           </p>
         </article>
         <article class="concept-card">
@@ -218,13 +301,7 @@ if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceede
           </p>
         </article>
       </div>
-    </section>
 
-    <section aria-labelledby="diagram-heading" class="section-block">
-      <div class="section-header-row">
-        <h2 id="diagram-heading">Runtime Boundary &amp; Token Flow</h2>
-        <span class="mono-meta">Origin verified at edge &middot; HMAC secret locked inside DO SQLite</span>
-      </div>
       <figure class="arch-figure">
         <svg
           class="arch-svg"
@@ -305,7 +382,7 @@ if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceede
           <rect x="22" y="188" width="876" height="50" rx="6" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.25" />
           <text x="38" y="210" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="#991b1b">FAIL-CLOSED REJECTION GATES:</text>
           <text x="275" y="210" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">401 missing_token / invalid_signature / token_expired</text>
-          <text x="38" y="228" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">403 origin_denied (allowlist or token org claim mismatch)</text>
+          <text x="38" y="228" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">403 origin_denied (missing/disallowed Origin or org mismatch)</text>
           <text x="480" y="228" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">429 quota_exceeded (SQLite atomic cap reached)</text>
         </svg>
         <figcaption>
@@ -314,210 +391,136 @@ if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceede
       </figure>
     </section>
 
-    <section aria-labelledby="try-heading" class="section-block">
-      <div class="section-header-row">
-        <h2 id="try-heading">3 Things To Try</h2>
-        <span id="run-status" class="status-badge" role="status" aria-live="polite">Ready — click an interactive scenario or configure a custom session below.</span>
-      </div>
-      <div class="try-grid">
-        <article class="try-card">
-          <h3>1. Mint 3-Call Session &amp; Run Proxy</h3>
-          <p>
-            Mints a 3-call, 120s TTL token bound to this page's <code>Origin</code>, executes an authorized <code>/api/proxy/infer</code> call, and inspects the incremented DO ledger.
-          </p>
-          <button type="button" id="btn-try-mint-infer" class="btn btn-primary">
-            Mint 3-Call Token &amp; Run Call
-          </button>
-        </article>
-        <article class="try-card">
-          <h3>2. Exhaust Quota to Trigger HTTP 429</h3>
-          <p>
-            Consumes all remaining calls in the active session (or starts a fresh 3-call session) and fires one extra request to trigger atomic <code>429 quota_exceeded</code>.
-          </p>
-          <button type="button" id="btn-try-exhaust" class="btn btn-secondary">
-            Exhaust Quota &amp; Trigger 429
-          </button>
-        </article>
-        <article class="try-card">
-          <h3>3. Origin Mismatch (403) &amp; Tamper (401)</h3>
-          <p>
-            Mints a token bound to <code>https://evil.example</code> and submits it from here (<code>403 origin_denied</code>), then flips 1 signature byte on a valid token (<code>401 invalid_signature</code>).
-          </p>
-          <button type="button" id="btn-try-attacks" class="btn btn-danger-outline">
-            Run 403 &amp; 401 Rejection Checks
-          </button>
-        </article>
-      </div>
-    </section>
-
-    <section aria-labelledby="workbench-heading" class="section-block workbench-grid">
-      <h2 id="workbench-heading" class="visually-hidden">Interactive Proxy Workbench</h2>
-
-      <div class="panel">
-        <div class="panel-header">
-          <h3>Session Mint &amp; Proxy Controls</h3>
-          <button
-            type="button"
-            class="info-trigger"
-            popovertarget="origin-note-popover"
-          >
-            Why can't JS forge Origin?
-          </button>
-          <div id="origin-note-popover" popover="auto" class="popover-card">
-            <p>
-              <strong>Fetch Standard Forbidden Header:</strong> Browsers forbid client JavaScript from setting or overriding the HTTP <code>Origin</code> request header inside <code>fetch()</code>.
-            </p>
-            <p>
-              To inspect origin rejection inside a live browser tab, this workbench mints a token whose signed <code>org</code> claim is bound to <code>https://evil.example</code> (or attaches <code>X-Claimed-Origin</code>), causing <code>/api/proxy/infer</code> to reject with <code>403 origin_denied</code>. From a terminal, <code>curl -H "Origin: https://evil.example"</code> tests raw header rejection directly.
-            </p>
-          </div>
-        </div>
-
-        <form id="mint-form" class="control-form">
-          <div class="field-row">
-            <div class="field">
-              <label for="input-max-calls">Session Quota (<code>maxCalls</code>)</label>
-              <input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required>
-            </div>
-            <div class="field">
-              <label for="input-ttl-sec">Token TTL (seconds)</label>
-              <input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required>
-            </div>
-          </div>
-          <div class="button-row">
-            <button type="submit" id="btn-mint-custom" class="btn btn-primary">Mint Session Token</button>
-            <button type="button" id="btn-refresh-ledger" class="btn btn-secondary" disabled>Refresh DO Ledger</button>
-          </div>
-        </form>
-
-        <div class="token-status-box" aria-live="polite">
-          <div class="kv-grid">
-            <div>
-              <span class="kv-label">Session ID (DO key)</span>
-              <code id="val-session-id" class="kv-value">—</code>
-            </div>
-            <div>
-              <span class="kv-label">Bound Origin (<code>org</code>)</span>
-              <code id="val-bound-origin" class="kv-value">—</code>
-            </div>
-            <div>
-              <span class="kv-label">Token ID (<code>jti</code>)</span>
-              <code id="val-token-id" class="kv-value">—</code>
-            </div>
-            <div>
-              <span class="kv-label">TTL Remaining</span>
-              <code id="val-ttl-remaining" class="kv-value">—</code>
-            </div>
-          </div>
-          <div class="quota-meter-wrap">
-            <div class="quota-meter-labels">
-              <span>Quota Consumption</span>
-              <code id="val-quota-ratio">0 / 0 calls</code>
-            </div>
-            <progress id="quota-progress" value="0" max="1"></progress>
-          </div>
-        </div>
-
-        <form id="infer-form" class="control-form">
-          <div class="field">
-            <label for="select-mode">Downstream Analysis Mode</label>
-            <select id="select-mode" name="mode">
-              <option value="risk-audit">risk-audit — Detect static-key &amp; storage risks</option>
-              <option value="edge-architecture">edge-architecture — Evaluate proxy boundary</option>
-              <option value="token-summary">token-summary — Capability payload digest</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="input-prompt">Inference Prompt Payload</label>
-            <textarea id="input-prompt" name="prompt" rows="3" required>Evaluate shipping an OpenAI API key in browser localStorage versus minting a 120s origin-bound HMAC token backed by a Durable Object quota ledger.</textarea>
-          </div>
-          <div class="button-row wrap">
-            <button type="submit" id="btn-run-infer" class="btn btn-primary" disabled>Send Proxy Infer (200)</button>
-            <button type="button" id="btn-sim-tamper" class="btn btn-secondary" disabled>Tamper 1 Signature Byte (401)</button>
-            <button type="button" id="btn-sim-origin" class="btn btn-secondary">Mint Mismatched Origin (403)</button>
-            <button type="button" id="btn-sim-unauth" class="btn btn-secondary">Send Unauthenticated (401)</button>
-          </div>
-        </form>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <h3>Live <code>QuotaLedger</code> State &amp; Output</h3>
-          <span id="last-http-pill" class="http-pill http-idle">No calls yet</span>
-        </div>
-
-        <div class="output-card" id="downstream-output">
-          <p class="muted-placeholder">
-            Mint a session token or click one of the 3 quick actions above to observe authenticated responses, origin denials, and SQLite quota tracking.
-          </p>
-        </div>
-
-        <div class="audit-section">
-          <div class="section-header-row">
-            <h4>Durable Object SQLite <code>audit_log</code></h4>
-            <span class="mono-meta" id="audit-count">0 events</span>
-          </div>
-          <div class="table-scroll">
-            <table class="audit-table">
-              <thead>
-                <tr>
-                  <th scope="col">#</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Code</th>
-                  <th scope="col">Detail</th>
-                </tr>
-              </thead>
-              <tbody id="audit-tbody">
-                <tr>
-                  <td colspan="4" class="empty-cell">No Durable Object ledger events recorded yet.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+    <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">How This Is Set Up &middot; Origin &amp; Quota Contract</span>
+        <h2>Code Matching the Live App</h2>
+        <p class="blueprint-intro">Keep static provider secrets out of browser bundles by minting short-lived HMAC-SHA256 session tokens at <code>POST /api/session/mint</code> and enforcing origin allowlists plus atomic SQLite call quotas inside the <code>QuotaLedger</code> Durable Object on every <code>POST /api/proxy/infer</code> call.</p>
+        <div class="blueprint-files" aria-label="Implementation source files">
+          <span class="blueprint-files-label">Source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/token-policy.ts" target="_blank" rel="noopener noreferrer">src/token-policy.ts</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/keyless-browser-proxy/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
         </div>
       </div>
-    </section>
 
-    <section aria-labelledby="wire-heading" class="section-block">
-      <h2 id="wire-heading">Wire &amp; Token Inspector</h2>
-      <div class="accordion-stack">
-        <details name="wire" open class="wire-details">
-          <summary>Live HTTP Request &amp; Response Wire Log</summary>
-          <div class="details-body">
-            <pre class="code-view" tabindex="0"><code id="wire-log-code">// Waiting for first HTTP request to /api/session/mint or /api/proxy/infer...</code></pre>
-          </div>
-        </details>
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Static client key (exposed credential)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Anti-pattern: embedding static API keys in client JS or requiring pasted secrets
+const UPSTREAM_KEY = "sk-live-exposed-in-public-bundle";
 
-        <details name="wire" class="wire-details">
-          <summary>Decoded Ephemeral Token (Header &middot; Claims &middot; HMAC-SHA256 Signature)</summary>
-          <div class="details-body">
-            <pre class="code-view" tabindex="0"><code id="token-decoded-code">// No active session token minted yet.</code></pre>
-          </div>
-        </details>
+export async function runPrompt(prompt) {
+  const res = await fetch("https://api.provider.example/v1/infer", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${UPSTREAM_KEY}`, // Extractable from DevTools or JS bundle
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ prompt }),
+  });
+  return res.json();
+}</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">Origin-bound ephemeral token proxy</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// public/app.js — mint origin-bound ephemeral token in memory; zero Web Storage secrets
+const minted = await fetch("/api/session/mint", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ maxCalls: 3, ttlSec: 120 }),
+}).then((r) =&gt; r.json());
 
-        <details name="wire" class="wire-details">
-          <summary>Edge Enforcement Contract (token-policy.ts &amp; SQLite QuotaLedger)</summary>
-          <div class="details-body">
-            <pre class="code-view" tabindex="0"><code id="contract-code">/* Per-session SQLite schema inside QuotaLedger Durable Object */
-CREATE TABLE IF NOT EXISTS session_state (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  session_id TEXT NOT NULL,
-  hmac_secret TEXT NOT NULL,   -- 256-bit random secret, never returned over HTTP
-  allowed_origin TEXT NOT NULL,
-  max_calls INTEGER NOT NULL,
-  used_calls INTEGER NOT NULL DEFAULT 0,
-  ttl_sec INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
-);
+// Held only in JS heap state (`state.token`), never written to localStorage
+const inferRes = await fetch("/api/proxy/infer", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${minted.token}`,
+  },
+  body: JSON.stringify({ prompt, mode: "risk-audit" }),
+});</code></pre>
+        </div>
+      </div>
 
-/* Single-statement atomic quota consumption */
-UPDATE session_state
-SET used_calls = used_calls + 1
-WHERE id = 1 AND used_calls &lt; max_calls
-RETURNING used_calls, max_calls;</code></pre>
-          </div>
-        </details>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: HTML Markup, Token Schema &amp; Durable Object Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end setup linking the mint and inference forms in <code>public/index.html</code>, the <code>KBP+JWT</code> token schema and <code>DEFAULT_ALLOWED_ORIGINS</code> list in <code>src/token-policy.ts</code>, memory-only client fetches in <code>public/app.js</code>, and atomic SQLite <code>QuotaLedger</code> quota decrements in <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;form id="mint-form"&gt;
+  &lt;input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required&gt;
+  &lt;input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required&gt;
+  &lt;button type="submit" id="btn-mint-custom"&gt;Mint Session Token&lt;/button&gt;
+&lt;/form&gt;
+&lt;form id="infer-form"&gt;
+  &lt;select id="select-mode" name="mode"&gt;&lt;option value="risk-audit"&gt;risk-audit&lt;/option&gt;&lt;/select&gt;
+  &lt;textarea id="input-prompt" name="prompt" rows="3" required&gt;Evaluate shipping an API key...&lt;/textarea&gt;
+  &lt;button type="submit" id="btn-run-infer"&gt;Send Proxy Infer (200)&lt;/button&gt;
+&lt;/form&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Ephemeral Token Payload Schema &amp; Origin Policy (src/token-policy.ts)
+export const DEFAULT_ALLOWED_ORIGINS = [
+  "https://keyless-browser-proxy.kinlan-test.workers.dev",
+  "https://aifoc.us", /^https:\/\/[a-z0-9-]+\.aifoc\.us$/,
+  /^http:\/\/localhost(?::\d{1,5})?$/, /^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/,
+];
+const header = { alg: "HS256", typ: "KBP+JWT" };
+const payload = {
+  jti: crypto.randomUUID(),
+  sid: sessionId,
+  org: origin,
+  max: maxCalls,
+  iat: nowSec,
+  exp: nowSec + ttlSec,
+};
+
+// 3. Page Bootstrap &amp; QuotaLedger Durable Object Wiring (public/app.js + src/worker.ts)
+const minted = await fetch("/api/session/mint", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ maxCalls: 3, ttlSec: 120 }),
+}).then((r) =&gt; r.json());
+state.token = minted.token; // Held in JS memory only; zero Web Storage secrets
+
+await fetch("/api/proxy/infer", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` },
+  body: JSON.stringify({ prompt, mode: "risk-audit" }),
+});</code></pre>
+      </details>
+
+      <details class="blueprint-details">
+        <summary>Edge Verification &amp; Atomic SQLite Quota Guard</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// src/token-policy.ts + src/worker.ts — verify HMAC-SHA256 &amp; origin, then consume 1 call atomically in QuotaLedger
+const requestOrigin = resolveRequestOrigin(request); // null if Origin and Referer are both absent -&gt; 403
+const verification = await verifySessionToken({
+  token: input.token,
+  expectedOrigin: input.requestOrigin, // Returns 403 origin_denied on allowlist or claim mismatch
+  hmacSecret: session.hmac_secret,     // 256-bit secret held inside DO SQLite, never sent to client
+});
+if (!verification.ok) return { ok: false, status: verification.code === "origin_denied" ? 403 : 401 };
+
+const updated = this.ctx.storage.sql
+  .exec("UPDATE session_state SET used_calls = used_calls + 1 WHERE id = 1 AND used_calls &lt; max_calls RETURNING used_calls, max_calls")
+  .toArray();
+if (updated.length === 0) return { ok: false, status: 429, error: "quota_exceeded" };</code></pre>
+      </details>
+
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Shipping static upstream API credentials inside frontend JavaScript bundles or forcing visitors to paste personal secrets before running a web app.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Server-side <code>DEFAULT_ALLOWED_ORIGINS</code> validation (fail-closed on missing <code>Origin</code>, <code>Vary: Origin</code>), short-TTL <code>KBP+JWT</code> HMAC-SHA256 tokens, and deterministic <code>401</code>/<code>403</code>/<code>429</code> rejections in <code>audit_log</code>.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>HTTP <code>Origin</code> headers isolate web origins in compliant browsers but do not authenticate non-browser CLI callers; public keyless endpoints still require Turnstile, proof-of-work, or passkey attestation to bound anonymous minting.</p>
+        </div>
       </div>
     </section>
   </main>
@@ -525,12 +528,12 @@ RETURNING used_calls, max_calls;</code></pre>
   <footer class="site-footer">
     <div class="container footer-inner">
       <p>
-        Built as a standalone Web + Edge security prototype. Essays:
-        <a href="https://aifoc.us/dangerous/" rel="noopener">aifoc.us/dangerous/</a> &amp;
-        <a href="https://aifoc.us/on-device/" rel="noopener">aifoc.us/on-device/</a>.
+        Standalone Web + Edge security prototype. Essays:
+        <a href="https://aifoc.us/dangerous/" rel="noopener noreferrer">aifoc.us/dangerous/</a> &amp;
+        <a href="https://aifoc.us/on-device/" rel="noopener noreferrer">aifoc.us/on-device/</a>.
       </p>
       <p>
-        Source: <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener">PaulKinlan/keyless-browser-proxy</a>
+        Source: <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener noreferrer">PaulKinlan/keyless-browser-proxy</a>
       </p>
     </div>
   </footer>

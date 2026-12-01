@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { applyStaticAssetHeaders, resolveRequestOrigin } from "./headers.ts";
 import {
   DEFAULT_ALLOWED_ORIGINS,
   generateEphemeralSecret,
@@ -102,18 +103,6 @@ type AuditRow = {
   token_id: string | null;
   detail: string;
 };
-
-const HTML_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
 
 export class QuotaLedger extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -420,22 +409,6 @@ function getLedgerStub(env: Env, sessionId: string): DurableObjectStub<QuotaLedg
   return env.QUOTA_LEDGER.get(env.QUOTA_LEDGER.idFromName(sessionId));
 }
 
-function resolveRequestOrigin(request: Request): string | null {
-  const originHeader = request.headers.get("Origin");
-  if (originHeader !== null) {
-    return originHeader.trim();
-  }
-  const refererHeader = request.headers.get("Referer");
-  if (refererHeader) {
-    try {
-      return new URL(refererHeader).origin;
-    } catch {
-      return null;
-    }
-  }
-  return new URL(request.url).origin;
-}
-
 function applyApiHeaders(response: Response, request: Request): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");
@@ -522,17 +495,10 @@ export default {
 
       if (pathname === "/" || pathname === "/index.html") {
         const assetResponse = await env.ASSETS.fetch(request);
-        const headers = new Headers(assetResponse.headers);
-        headers.set("Content-Security-Policy", HTML_CSP);
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-        headers.set("Permissions-Policy", "interest-cohort=()");
-        headers.set("Cache-Control", "public, max-age=0, must-revalidate");
-        return new Response(assetResponse.body, {
-          status: assetResponse.status,
-          statusText: assetResponse.statusText,
-          headers,
-        });
+        if (request.method === "HEAD") {
+          await assetResponse.body?.cancel();
+        }
+        return applyStaticAssetHeaders(assetResponse, pathname, request.method);
       }
 
       if (pathname === "/api/health" && request.method === "GET") {
@@ -757,7 +723,11 @@ export default {
         );
       }
 
-      return env.ASSETS.fetch(request);
+      const assetResponse = await env.ASSETS.fetch(request);
+      if (request.method === "HEAD") {
+        await assetResponse.body?.cancel();
+      }
+      return applyStaticAssetHeaders(assetResponse, pathname, request.method);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown worker error";
       console.error(

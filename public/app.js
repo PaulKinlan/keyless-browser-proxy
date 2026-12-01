@@ -1,3 +1,5 @@
+import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
+
 const state = {
   sessionId: null,
   token: null,
@@ -118,40 +120,53 @@ function updateSessionUi() {
   renderDecodedToken();
 }
 
+function appendTokens(container, source, lang) {
+  for (const token of tokenizeCode(source, lang)) {
+    if (token.type === "plain") {
+      container.appendChild(document.createTextNode(token.value));
+    } else {
+      container.appendChild(createSpan(`hl-${token.type}`, token.value));
+    }
+  }
+}
+
 function renderDecodedToken() {
   if (!state.token) {
-    els.tokenDecodedCode.textContent = "// No active session token minted yet.";
+    highlightElement(els.tokenDecodedCode, "// No active session token minted yet.", "wire");
     return;
   }
 
   const parts = state.token.split(".");
-  const nodes = [];
+  const frag = document.createDocumentFragment();
 
   try {
     const header = decodeBase64UrlJson(parts[0]);
     const payload = decodeBase64UrlJson(parts[1]);
 
-    nodes.push(createSpan("tok-muted", "// Compact JWS segments (held in memory only, zero localStorage)\n"));
-    nodes.push(createSpan("tok-key", parts[0]));
-    nodes.push(createSpan("tok-muted", "\n.\n"));
-    nodes.push(createSpan("tok-ok", parts[1]));
-    nodes.push(createSpan("tok-muted", "\n.\n"));
-    nodes.push(createSpan("tok-warn", parts[2]));
-    nodes.push(createSpan("tok-muted", "\n\n// Decoded Header\n"));
-    nodes.push(createSpan("tok-key", JSON.stringify(header, null, 2)));
-    nodes.push(createSpan("tok-muted", "\n\n// Decoded Claims\n"));
-    nodes.push(createSpan("tok-ok", JSON.stringify(payload, null, 2)));
-    nodes.push(
+    frag.appendChild(
+      createSpan("hl-cm", "// Compact JWS segments (held in memory only, zero localStorage)\n"),
+    );
+    frag.appendChild(createSpan("hl-key", parts[0]));
+    frag.appendChild(createSpan("hl-cm", "\n.\n"));
+    frag.appendChild(createSpan("hl-str", parts[1]));
+    frag.appendChild(createSpan("hl-cm", "\n.\n"));
+    frag.appendChild(createSpan("hl-num", parts[2]));
+    frag.appendChild(createSpan("hl-cm", "\n\n// Decoded Header\n"));
+    appendTokens(frag, JSON.stringify(header, null, 2), "json");
+    frag.appendChild(createSpan("hl-cm", "\n\n// Decoded Claims\n"));
+    appendTokens(frag, JSON.stringify(payload, null, 2), "json");
+    frag.appendChild(
       createSpan(
-        "tok-muted",
+        "hl-cm",
         "\n\n// Signature Note\n// Verified inside QuotaLedger DO via SubtleCrypto HMAC-SHA256 using DO-only hmac_secret.",
       ),
     );
   } catch (err) {
-    nodes.push(createSpan("tok-err", `Failed to decode token segments: ${String(err)}`));
+    frag.appendChild(createSpan("hl-deny", `Failed to decode token segments: ${String(err)}`));
   }
 
-  els.tokenDecodedCode.replaceChildren(...nodes);
+  els.tokenDecodedCode.replaceChildren(frag);
+  els.tokenDecodedCode.dataset.highlighted = "true";
 }
 
 function renderAuditLog(auditLog) {
@@ -266,35 +281,49 @@ function appendWireEntry(entry) {
     state.wireEntries.length = 10;
   }
 
-  const nodes = [];
+  const frag = document.createDocumentFragment();
   state.wireEntries.forEach((item, idx) => {
     if (idx > 0) {
-      nodes.push(createSpan("tok-muted", "\n────────────────────────────────────────────────────────────────────\n\n"));
+      frag.appendChild(
+        createSpan("hl-cm", "\n────────────────────────────────────────────────────────────────────\n\n"),
+      );
     }
 
-    nodes.push(createSpan("tok-muted", `[${item.timestamp}] `));
-    nodes.push(createSpan("tok-key", `${item.method} ${item.path}\n`));
+    frag.appendChild(createSpan("hl-cm", `[${item.timestamp}] `));
+    frag.appendChild(createSpan("hl-kw", item.method));
+    frag.appendChild(document.createTextNode(" "));
+    frag.appendChild(createSpan("hl-str", `${item.path}\n`));
     for (const [hdrKey, hdrVal] of Object.entries(item.requestHeaders)) {
-      nodes.push(createSpan("tok-muted", `> ${hdrKey}: `));
-      nodes.push(createSpan("", `${hdrVal}\n`));
+      frag.appendChild(createSpan("hl-cm", "> "));
+      frag.appendChild(createSpan("hl-hdr", `${hdrKey}:`));
+      frag.appendChild(document.createTextNode(" "));
+      appendTokens(frag, `${hdrVal}\n`, "wire");
     }
     if (item.requestBody !== null) {
-      nodes.push(createSpan("tok-muted", `> Body: `));
-      nodes.push(createSpan("", `${JSON.stringify(item.requestBody)}\n`));
+      frag.appendChild(createSpan("hl-cm", "> "));
+      frag.appendChild(createSpan("hl-hdr", "Body:"));
+      frag.appendChild(document.createTextNode(" "));
+      appendTokens(frag, JSON.stringify(item.requestBody), "json");
+      frag.appendChild(document.createTextNode("\n"));
     }
 
-    const statusClass = item.status >= 400 ? "tok-err" : "tok-ok";
-    nodes.push(createSpan(statusClass, `< HTTP/1.1 ${item.status}\n`));
+    const statusClass = item.status >= 400 ? "hl-deny" : "hl-ok";
+    frag.appendChild(createSpan("hl-cm", "< "));
+    frag.appendChild(createSpan("hl-kw", "HTTP/1.1 "));
+    frag.appendChild(createSpan(statusClass, `${item.status}\n`));
     for (const [resHdrKey, resHdrVal] of Object.entries(item.responseHeaders)) {
       if (resHdrVal) {
-        nodes.push(createSpan("tok-muted", `< ${resHdrKey}: `));
-        nodes.push(createSpan("", `${resHdrVal}\n`));
+        frag.appendChild(createSpan("hl-cm", "< "));
+        frag.appendChild(createSpan("hl-hdr", `${resHdrKey}:`));
+        frag.appendChild(document.createTextNode(` ${resHdrVal}\n`));
       }
     }
-    nodes.push(createSpan(statusClass, `${JSON.stringify(item.responseBody, null, 2)}\n`));
+    appendTokens(frag, JSON.stringify(item.responseBody, null, 2), "json");
+    frag.appendChild(document.createTextNode("\n"));
   });
 
-  els.wireLogCode.replaceChildren(...nodes);
+  els.wireLogCode.replaceChildren(frag);
+  els.wireLogCode.dataset.highlighted = "true";
 }
 
 async function apiExchange(method, path, headers, bodyObj) {
@@ -630,5 +659,11 @@ els.btnTryAttacks.addEventListener("click", () => {
     );
   });
 });
+
+for (const codeEl of document.querySelectorAll("pre.blueprint-code code")) {
+  highlightElement(codeEl, undefined, "js");
+}
+highlightElement(document.getElementById("contract-code"), undefined, "sql");
+highlightElement(els.wireLogCode, undefined, "wire");
 
 updateSessionUi();
