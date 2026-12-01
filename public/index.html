@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Keyless Browser Proxy — Origin-Bound Ephemeral Tokens &amp; Durable Object Quota Ledger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <nav aria-label="Breadcrumb and references" class="topbar-nav">
+        <ul class="breadcrumb-list">
+          <li><a href="https://aifoc.us/" rel="noopener">aifoc.us</a></li>
+          <li aria-hidden="true" class="sep">/</li>
+          <li><a href="https://aifoc.us/dangerous/" rel="noopener">dangerous</a></li>
+          <li aria-hidden="true" class="sep">&middot;</li>
+          <li><a href="https://aifoc.us/on-device/" rel="noopener">on-device</a></li>
+          <li aria-hidden="true" class="sep">/</li>
+          <li class="current-slug">keyless-browser-proxy</li>
+        </ul>
+      </nav>
+      <div class="topbar-links">
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" rel="noopener">SubtleCrypto.sign()</a>
+        <a href="https://developers.cloudflare.com/durable-objects/" rel="noopener">Durable Objects</a>
+        <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener">GitHub</a>
+        <span class="secret-pill" title="Verified client bundle invariant">Static API keys in browser: <strong>0</strong></span>
+      </div>
+    </div>
+  </header>
+
+  <main id="content" tabindex="-1" class="container main-shell">
+    <section class="hero">
+      <p class="eyebrow">Edge Capability Architecture &middot; WebCrypto + SQLite Durable Objects</p>
+      <h1>Keyless Browser Proxy</h1>
+      <p class="lead">
+        Browser applications cannot hold static upstream API credentials without exposing them in client bundles and network logs. This prototype keeps zero static keys in the browser or public repository, issuing short-TTL, origin-bound HMAC-SHA256 session tokens enforced by an atomic per-session SQLite <code>QuotaLedger</code> Durable Object.
+      </p>
+    </section>
+
+    <section aria-labelledby="concepts-heading" class="section-block">
+      <h2 id="concepts-heading" class="visually-hidden">Core Architecture Concepts</h2>
+      <div class="concept-grid">
+        <article class="concept-card">
+          <h3>1. The Problem</h3>
+          <p>
+            Any static API key embedded in browser JavaScript or <code>localStorage</code> is readable via DevTools and replayable from arbitrary scripts via <code>curl</code>, exposing upstream quotas and billing limits outside the application origin.
+          </p>
+        </article>
+        <article class="concept-card">
+          <h3>2. The Goal</h3>
+          <p>
+            Keep the client bundle completely keyless while restricting every inference request to a verified web <code>Origin</code>, a short-lived signed capability token, and a strict per-session call ceiling that fails closed on abuse.
+          </p>
+        </article>
+        <article class="concept-card">
+          <h3>3. How It Works</h3>
+          <p>
+            <code>POST /api/session/mint</code> validates the caller <code>Origin</code> against an allowlist and stores a fresh 256-bit HMAC secret in a per-session <code>QuotaLedger</code> Durable Object. <code>POST /api/proxy/infer</code> verifies signature, <code>exp</code> TTL, origin claim, and atomic SQLite quota before running downstream analysis.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="diagram-heading" class="section-block">
+      <div class="section-header-row">
+        <h2 id="diagram-heading">Runtime Boundary &amp; Token Flow</h2>
+        <span class="mono-meta">Origin verified at edge &middot; HMAC secret locked inside DO SQLite</span>
+      </div>
+      <figure class="arch-figure">
+        <svg
+          class="arch-svg"
+          viewBox="0 0 920 260"
+          role="img"
+          aria-labelledby="arch-svg-title arch-svg-desc"
+        >
+          <title id="arch-svg-title">Keyless Browser Proxy Architecture Diagram</title>
+          <desc id="arch-svg-desc">
+            Four-stage request pipeline: Browser Client holds zero static secrets and requests a short-TTL origin-bound token from the Edge Worker, which routes to a per-session QuotaLedger SQLite Durable Object that verifies HMAC-SHA256 signature, expiration, origin match, and remaining quota before invoking the downstream synthetic backend.
+          </desc>
+          <defs>
+            <marker id="arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
+            </marker>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+            </marker>
+            <marker id="arrow-danger" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#991b1b" />
+            </marker>
+          </defs>
+
+          <!-- Background Frame -->
+          <rect x="2" y="2" width="916" height="256" rx="8" fill="#faf8f4" stroke="#cfc8b8" stroke-width="1.5" />
+
+          <!-- Node 1: Browser Client -->
+          <rect x="22" y="28" width="188" height="122" rx="6" fill="#ffffff" stroke="#161614" stroke-width="1.5" />
+          <text x="36" y="52" font-family="Newsreader, Georgia, serif" font-size="16" font-weight="600" fill="#161614">1. Browser Client</text>
+          <text x="36" y="74" font-family="JetBrains Mono, monospace" font-size="11" fill="#166534">static_api_keys = 0</text>
+          <text x="36" y="94" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">Sends Origin header</text>
+          <text x="36" y="111" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">Holds ephemeral Bearer</text>
+          <text x="36" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">token in memory only</text>
+
+          <!-- Arrow 1 -> 2 -->
+          <line x1="210" y1="68" x2="262" y2="68" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)" />
+          <text x="236" y="59" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#1d4ed8">mint</text>
+
+          <line x1="262" y1="112" x2="210" y2="112" stroke="#161614" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ink)" />
+          <text x="236" y="127" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#57534e">HS256</text>
+
+          <!-- Node 2: Edge Worker -->
+          <rect x="266" y="28" width="194" height="122" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.75" />
+          <text x="280" y="52" font-family="Newsreader, Georgia, serif" font-size="16" font-weight="600" fill="#161614">2. Edge Worker</text>
+          <text x="280" y="74" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1d4ed8">/api/session/mint</text>
+          <text x="280" y="91" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1d4ed8">/api/proxy/infer</text>
+          <text x="280" y="112" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">Validates Origin allowlist</text>
+          <text x="280" y="129" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">Routes sid to DO instance</text>
+
+          <!-- Arrow 2 -> 3 -->
+          <line x1="460" y1="89" x2="512" y2="89" stroke="#161614" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+          <text x="486" y="80" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#161614">RPC</text>
+
+          <!-- Node 3: QuotaLedger DO -->
+          <rect x="516" y="28" width="204" height="122" rx="6" fill="#18181b" stroke="#161614" stroke-width="1.5" />
+          <text x="530" y="52" font-family="Newsreader, Georgia, serif" font-size="16" font-weight="600" fill="#f4f4f5">3. QuotaLedger DO</text>
+          <text x="530" y="74" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#93c5fd">SQLite: session_state</text>
+          <text x="530" y="92" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#86efac">hmac_secret (DO-only)</text>
+          <text x="530" y="110" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#fde68a">Verify sig + exp + org</text>
+          <text x="530" y="128" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#f4f4f5">used_calls &lt; max_calls</text>
+
+          <!-- Arrow 3 -> 4 -->
+          <line x1="720" y1="89" x2="758" y2="89" stroke="#166534" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+          <text x="739" y="80" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#166534">200</text>
+
+          <!-- Node 4: Downstream Backend -->
+          <rect x="762" y="28" width="136" height="122" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
+          <text x="774" y="52" font-family="Newsreader, Georgia, serif" font-size="16" font-weight="600" fill="#161614">4. Downstream</text>
+          <text x="774" y="74" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">Synthetic Engine</text>
+          <text x="774" y="95" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">Runs only after</text>
+          <text x="774" y="112" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">DO quota commit.</text>
+          <text x="774" y="129" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">0 LLM keys stored.</text>
+
+          <!-- Rejection Gates Band -->
+          <line x1="363" y1="150" x2="363" y2="182" stroke="#991b1b" stroke-width="1.5" marker-end="url(#arrow-danger)" />
+          <line x1="618" y1="150" x2="618" y2="182" stroke="#991b1b" stroke-width="1.5" marker-end="url(#arrow-danger)" />
+
+          <rect x="22" y="188" width="876" height="50" rx="6" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.25" />
+          <text x="38" y="210" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="#991b1b">FAIL-CLOSED REJECTION GATES:</text>
+          <text x="275" y="210" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">401 missing_token / invalid_signature / token_expired</text>
+          <text x="38" y="228" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">403 origin_denied (allowlist or token org claim mismatch)</text>
+          <text x="480" y="228" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#991b1b">429 quota_exceeded (SQLite atomic cap reached)</text>
+        </svg>
+        <figcaption>
+          Figure 1: Each browser session initializes a dedicated <code>QuotaLedger</code> Durable Object holding an isolated HMAC-SHA256 secret. No long-lived upstream credential reaches browser code or cross-origin callers.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section aria-labelledby="try-heading" class="section-block">
+      <div class="section-header-row">
+        <h2 id="try-heading">3 Things To Try</h2>
+        <span id="run-status" class="status-badge" role="status" aria-live="polite">Ready — click an interactive scenario or configure a custom session below.</span>
+      </div>
+      <div class="try-grid">
+        <article class="try-card">
+          <h3>1. Mint 3-Call Session &amp; Run Proxy</h3>
+          <p>
+            Mints a 3-call, 120s TTL token bound to this page's <code>Origin</code>, executes an authorized <code>/api/proxy/infer</code> call, and inspects the incremented DO ledger.
+          </p>
+          <button type="button" id="btn-try-mint-infer" class="btn btn-primary">
+            Mint 3-Call Token &amp; Run Call
+          </button>
+        </article>
+        <article class="try-card">
+          <h3>2. Exhaust Quota to Trigger HTTP 429</h3>
+          <p>
+            Consumes all remaining calls in the active session (or starts a fresh 3-call session) and fires one extra request to trigger atomic <code>429 quota_exceeded</code>.
+          </p>
+          <button type="button" id="btn-try-exhaust" class="btn btn-secondary">
+            Exhaust Quota &amp; Trigger 429
+          </button>
+        </article>
+        <article class="try-card">
+          <h3>3. Origin Mismatch (403) &amp; Tamper (401)</h3>
+          <p>
+            Mints a token bound to <code>https://evil.example</code> and submits it from here (<code>403 origin_denied</code>), then flips 1 signature byte on a valid token (<code>401 invalid_signature</code>).
+          </p>
+          <button type="button" id="btn-try-attacks" class="btn btn-danger-outline">
+            Run 403 &amp; 401 Rejection Checks
+          </button>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="workbench-heading" class="section-block workbench-grid">
+      <h2 id="workbench-heading" class="visually-hidden">Interactive Proxy Workbench</h2>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Session Mint &amp; Proxy Controls</h3>
+          <button
+            type="button"
+            class="info-trigger"
+            popovertarget="origin-note-popover"
+          >
+            Why can't JS forge Origin?
+          </button>
+          <div id="origin-note-popover" popover="auto" class="popover-card">
+            <p>
+              <strong>Fetch Standard Forbidden Header:</strong> Browsers forbid client JavaScript from setting or overriding the HTTP <code>Origin</code> request header inside <code>fetch()</code>.
+            </p>
+            <p>
+              To inspect origin rejection inside a live browser tab, this workbench mints a token whose signed <code>org</code> claim is bound to <code>https://evil.example</code> (or attaches <code>X-Claimed-Origin</code>), causing <code>/api/proxy/infer</code> to reject with <code>403 origin_denied</code>. From a terminal, <code>curl -H "Origin: https://evil.example"</code> tests raw header rejection directly.
+            </p>
+          </div>
+        </div>
+
+        <form id="mint-form" class="control-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="input-max-calls">Session Quota (<code>maxCalls</code>)</label>
+              <input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required>
+            </div>
+            <div class="field">
+              <label for="input-ttl-sec">Token TTL (seconds)</label>
+              <input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required>
+            </div>
+          </div>
+          <div class="button-row">
+            <button type="submit" id="btn-mint-custom" class="btn btn-primary">Mint Session Token</button>
+            <button type="button" id="btn-refresh-ledger" class="btn btn-secondary" disabled>Refresh DO Ledger</button>
+          </div>
+        </form>
+
+        <div class="token-status-box" aria-live="polite">
+          <div class="kv-grid">
+            <div>
+              <span class="kv-label">Session ID (DO key)</span>
+              <code id="val-session-id" class="kv-value">—</code>
+            </div>
+            <div>
+              <span class="kv-label">Bound Origin (<code>org</code>)</span>
+              <code id="val-bound-origin" class="kv-value">—</code>
+            </div>
+            <div>
+              <span class="kv-label">Token ID (<code>jti</code>)</span>
+              <code id="val-token-id" class="kv-value">—</code>
+            </div>
+            <div>
+              <span class="kv-label">TTL Remaining</span>
+              <code id="val-ttl-remaining" class="kv-value">—</code>
+            </div>
+          </div>
+          <div class="quota-meter-wrap">
+            <div class="quota-meter-labels">
+              <span>Quota Consumption</span>
+              <code id="val-quota-ratio">0 / 0 calls</code>
+            </div>
+            <progress id="quota-progress" value="0" max="1"></progress>
+          </div>
+        </div>
+
+        <form id="infer-form" class="control-form">
+          <div class="field">
+            <label for="select-mode">Downstream Analysis Mode</label>
+            <select id="select-mode" name="mode">
+              <option value="risk-audit">risk-audit — Detect static-key &amp; storage risks</option>
+              <option value="edge-architecture">edge-architecture — Evaluate proxy boundary</option>
+              <option value="token-summary">token-summary — Capability payload digest</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="input-prompt">Inference Prompt Payload</label>
+            <textarea id="input-prompt" name="prompt" rows="3" required>Evaluate shipping an OpenAI API key in browser localStorage versus minting a 120s origin-bound HMAC token backed by a Durable Object quota ledger.</textarea>
+          </div>
+          <div class="button-row wrap">
+            <button type="submit" id="btn-run-infer" class="btn btn-primary" disabled>Send Proxy Infer (200)</button>
+            <button type="button" id="btn-sim-tamper" class="btn btn-secondary" disabled>Tamper 1 Signature Byte (401)</button>
+            <button type="button" id="btn-sim-origin" class="btn btn-secondary">Mint Mismatched Origin (403)</button>
+            <button type="button" id="btn-sim-unauth" class="btn btn-secondary">Send Unauthenticated (401)</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3>Live <code>QuotaLedger</code> State &amp; Output</h3>
+          <span id="last-http-pill" class="http-pill http-idle">No calls yet</span>
+        </div>
+
+        <div class="output-card" id="downstream-output">
+          <p class="muted-placeholder">
+            Mint a session token or click one of the 3 quick actions above to observe authenticated responses, origin denials, and SQLite quota tracking.
+          </p>
+        </div>
+
+        <div class="audit-section">
+          <div class="section-header-row">
+            <h4>Durable Object SQLite <code>audit_log</code></h4>
+            <span class="mono-meta" id="audit-count">0 events</span>
+          </div>
+          <div class="table-scroll">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Code</th>
+                  <th scope="col">Detail</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr>
+                  <td colspan="4" class="empty-cell">No Durable Object ledger events recorded yet.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="wire-heading" class="section-block">
+      <h2 id="wire-heading">Wire &amp; Token Inspector</h2>
+      <div class="accordion-stack">
+        <details name="wire" open class="wire-details">
+          <summary>Live HTTP Request &amp; Response Wire Log</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="wire-log-code">// Waiting for first HTTP request to /api/session/mint or /api/proxy/infer...</code></pre>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary>Decoded Ephemeral Token (Header &middot; Claims &middot; HMAC-SHA256 Signature)</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="token-decoded-code">// No active session token minted yet.</code></pre>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary>Edge Enforcement Contract (token-policy.ts &amp; SQLite QuotaLedger)</summary>
+          <div class="details-body">
+            <pre class="code-view" tabindex="0"><code id="contract-code">/* Per-session SQLite schema inside QuotaLedger Durable Object */
+CREATE TABLE IF NOT EXISTS session_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  session_id TEXT NOT NULL,
+  hmac_secret TEXT NOT NULL,   -- 256-bit random secret, never returned over HTTP
+  allowed_origin TEXT NOT NULL,
+  max_calls INTEGER NOT NULL,
+  used_calls INTEGER NOT NULL DEFAULT 0,
+  ttl_sec INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+/* Single-statement atomic quota consumption */
+UPDATE session_state
+SET used_calls = used_calls + 1
+WHERE id = 1 AND used_calls &lt; max_calls
+RETURNING used_calls, max_calls;</code></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>
+        Built as a standalone Web + Edge security prototype. Essays:
+        <a href="https://aifoc.us/dangerous/" rel="noopener">aifoc.us/dangerous/</a> &amp;
+        <a href="https://aifoc.us/on-device/" rel="noopener">aifoc.us/on-device/</a>.
+      </p>
+      <p>
+        Source: <a href="https://github.com/PaulKinlan/keyless-browser-proxy" rel="noopener">PaulKinlan/keyless-browser-proxy</a>
+      </p>
+    </div>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
