@@ -60,7 +60,7 @@
         </div>
         <div class="why-callout-item">
           <span class="why-label">How the tests work</span>
-          <p>Click the four quick checks below to mint a 3-call session token, watch the server attach <code>X-Upstream-Secret</code> on the private backend hop, hit the hard <code>429</code> call cap, trigger <code>403</code>/<code>401</code> rejections for wrong origins and tampered signatures, and test direct upstream blocking plus the global mint limit.</p>
+          <p>Click the four quick checks below to mint a 3-call session token, watch the server attach <code>X-Upstream-Secret</code> on the private backend hop, hit the hard <code>429</code> call cap, trigger <code>403</code>/<code>401</code> rejections for wrong origins and tampered signatures, and test direct upstream blocking plus the global mint limit. The Anti-<code>curl</code> Spoofing Lab then replays a forged-<code>Origin</code> <code>curl</code> request and a stolen token against each defense layer.</p>
         </div>
       </div>
     </section>
@@ -119,6 +119,131 @@
       </div>
     </section>
 
+    <section aria-labelledby="spoof-heading" class="section-block spoof-lab">
+      <div class="section-header-row">
+        <h2 id="spoof-heading">Anti-<code>curl</code> Spoofing Lab: Why <code>Origin</code> Alone Fails vs. Layered Defenses</h2>
+        <span id="spoof-policy-pill" class="http-pill http-warn">Policy: Origin only</span>
+      </div>
+      <p class="section-subtitle">
+        Browsers treat <code>Origin</code> as a <a href="https://developer.mozilla.org/en-US/docs/Glossary/Forbidden_request_header" target="_blank" rel="noopener noreferrer">forbidden request header</a>: page JavaScript cannot change it, so a malicious website running in a normal browser cannot borrow this site's identity. <code>curl</code> is not a browser. <code>curl -H "Origin: https://aifoc.us"</code> sets the header to any value, so an Origin-only check hands an anonymous script a full session. Turn layers on below, rerun the probes, and compare which gap each layer closes.
+      </p>
+
+      <div class="spoof-grid">
+        <fieldset class="spoof-panel defense-switches">
+          <legend>4 live defense switches</legend>
+          <label class="defense-switch" for="sw-hardened-caps">
+            <input type="checkbox" id="sw-hardened-caps">
+            <span class="defense-switch-text">
+              <strong>Tight server caps (30s / 2 calls)</strong>
+              <span>The server ignores client <code>maxCalls</code> / <code>ttlSec</code> and clamps anonymous sessions. A global budget circuit breaker shared by all IPs is always on.</span>
+            </span>
+          </label>
+          <label class="defense-switch" for="sw-dpop">
+            <input type="checkbox" id="sw-dpop">
+            <span class="defense-switch-text">
+              <strong>DPoP non-extractable P-256 <code>CryptoKey</code></strong>
+              <span>This page generates an <code>extractable: false</code> ECDSA key with <code>crypto.subtle.generateKey</code>. The session binds to its thumbprint and every call needs a fresh signed proof (<a href="https://www.rfc-editor.org/rfc/rfc9449" target="_blank" rel="noopener noreferrer">RFC 9449</a>).</span>
+            </span>
+          </label>
+          <label class="defense-switch" for="sw-attest">
+            <input type="checkbox" id="sw-attest">
+            <span class="defense-switch-text">
+              <strong>Browser attestation + Fetch Metadata gate</strong>
+              <span>Each mint redeems a single-use token from <code>/api/session/attest</code> (the Turnstile Siteverify contract) and must carry browser <code>Sec-Fetch-Site</code> / <code>Sec-Fetch-Mode</code>. Fetch Metadata alone is forgeable.</span>
+            </span>
+          </label>
+          <label class="defense-switch" for="sw-adaptive-pow">
+            <input type="checkbox" id="sw-adaptive-pow">
+            <span class="defense-switch-text">
+              <strong>Adaptive PoW (14 &rarr; 18 bits)</strong>
+              <span>The SHA-256 puzzle rises from 14 to 16 to 18 leading zero bits as mints in the current window increase, multiplying client work by 4 per step.</span>
+            </span>
+          </label>
+          <p class="mono-meta" id="dpop-key-status">DPoP key: not generated yet</p>
+          <p class="mono-meta" id="global-budget-status">Global budget: &mdash;</p>
+          <p class="spoof-caveat">Switches apply only to your Origin + IP bucket so you can compare layers without changing anyone else's experience. In production these are fixed server settings, not a client-writable API.</p>
+        </fieldset>
+
+        <div class="spoof-panel probe-panel">
+          <h3>3 one-click attack probes</h3>
+          <div class="probe-buttons">
+            <button type="button" id="btn-probe-spoof" class="btn btn-danger-outline">Run <code>curl -H "Origin: ..."</code> Spoof</button>
+            <button type="button" id="btn-probe-steal" class="btn btn-danger-outline">Steal Token &amp; Replay in curl Without DPoP Key</button>
+            <button type="button" id="btn-probe-dpop-replay" class="btn btn-danger-outline">Replay Same DPoP Proof Twice</button>
+          </div>
+          <div id="spoof-result" class="spoof-result" aria-live="polite">
+            <p class="muted-placeholder">Run probe 1 with every switch off: the server replays a raw <code>curl</code> request against the live policy and returns <code>200</code> plus a leaked upstream call. Then enable layers and rerun it.</p>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="matrix-heading">6-tier anti-spoofing comparison</h3>
+      <div class="table-wrap matrix-wrap">
+        <table class="defense-matrix">
+          <thead>
+            <tr>
+              <th scope="col">Layer</th>
+              <th scope="col">Blocks evil sites?</th>
+              <th scope="col">Blocks <code>curl</code>?</th>
+              <th scope="col">Blocks token theft?</th>
+              <th scope="col">Needs login?</th>
+              <th scope="col">Residual bypass</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">1. <code>Origin</code> allowlist only</th>
+              <td class="verdict-yes">Yes (browsers enforce)</td>
+              <td class="verdict-no">No</td>
+              <td class="verdict-no">No</td>
+              <td>No</td>
+              <td>Any script forges <code>Origin</code> and gets the full session (default 3 calls / 120s, up to 25 / 600s).</td>
+            </tr>
+            <tr>
+              <th scope="row">2. Server caps + narrow task + global budget breaker</th>
+              <td class="verdict-partial">Bounds damage</td>
+              <td class="verdict-partial">Bounds spend (2 calls / 30s, 240 mints / 10 min)</td>
+              <td class="verdict-partial">Bounds replay window</td>
+              <td>No</td>
+              <td>Attackers still receive the capped budget; draining the breaker denies real visitors until it resets.</td>
+            </tr>
+            <tr>
+              <th scope="row">3. <a href="https://developers.cloudflare.com/turnstile/" target="_blank" rel="noopener noreferrer">Turnstile</a> / <a href="https://www.rfc-editor.org/rfc/rfc9576" target="_blank" rel="noopener noreferrer">Privacy Pass</a> + JA4 TLS fingerprint</th>
+              <td class="verdict-yes">Yes</td>
+              <td class="verdict-partial">Raw libcurl: yes. Headless browsers and solver farms: not always</td>
+              <td class="verdict-no">No</td>
+              <td>No</td>
+              <td>Automated real browsers, CAPTCHA-solving services, resale of unredeemed tokens.</td>
+            </tr>
+            <tr>
+              <th scope="row">4. DPoP non-extractable <code>CryptoKey</code></th>
+              <td class="verdict-no">Not alone</td>
+              <td class="verdict-partial">Raw curl: yes. A script with its own key: no</td>
+              <td class="verdict-yes">Yes: stolen tokens need the private key</td>
+              <td>No</td>
+              <td>XSS on the real origin can call <code>sign()</code> with the in-page key; scripts can mint their own bound sessions.</td>
+            </tr>
+            <tr>
+              <th scope="row">5. <a href="https://www.w3.org/TR/webauthn-3/" target="_blank" rel="noopener noreferrer">WebAuthn</a> passkey presence</th>
+              <td class="verdict-yes">Yes</td>
+              <td class="verdict-yes">Yes (authenticator + user gesture)</td>
+              <td class="verdict-yes">Yes, when bound per call</td>
+              <td>Credential registration</td>
+              <td>Registered users can still spend their own quota; adds sign-in friction for an anonymous demo.</td>
+            </tr>
+            <tr>
+              <th scope="row">6. Zero-proxy alternatives (Port Authority / <a href="https://developer.chrome.com/docs/ai/built-in" target="_blank" rel="noopener noreferrer">Chrome Built-in AI</a> / <a href="https://www.x402.org/" target="_blank" rel="noopener noreferrer"><code>x402</code></a>)</th>
+              <td class="verdict-yes">Yes (no shared key exists)</td>
+              <td class="verdict-yes">Nothing to steal: the user's own key, on-device model, or per-request payment</td>
+              <td class="verdict-yes">N/A or paid per request</td>
+              <td>Varies (user key, supported Chrome, or wallet)</td>
+              <td>Device and model availability, bring-your-own-key setup, payment friction.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section aria-labelledby="workbench-heading" class="section-block workbench-grid">
       <h2 id="workbench-heading" class="visually-hidden">Interactive Proxy Workbench</h2>
 
@@ -137,7 +262,7 @@
               <strong>Fetch Standard Forbidden Header:</strong> Compliant browsers forbid client JavaScript from setting or overriding the HTTP <code>Origin</code> request header inside <code>fetch()</code>. Requests missing both <code>Origin</code> and <code>Referer</code> fail closed with <code>403 origin_denied</code>.
             </p>
             <p>
-              Because non-browser CLI scripts (such as <code>curl -H 'Origin: https://aifoc.us'</code>) can spoof <code>Origin</code>, <code>POST /api/session/mint</code> is also bounded by a global <code>MintRateLimiter</code> SQLite Durable Object (6 sessions / 60s per Origin+IP) and an optional server-verified 14-bit SHA-256 Proof-of-Work challenge.
+              Non-browser clients can spoof it: <code>curl -H 'Origin: https://aifoc.us'</code> passes an Origin-only check. The <a href="#spoof-heading">Anti-<code>curl</code> Spoofing Lab</a> above layers server caps, a global budget breaker, adaptive Proof-of-Work, browser attestation, and DPoP sender-constrained tokens on top of the per-bucket <code>MintRateLimiter</code> (6 sessions / 60s per Origin+IP).
             </p>
           </div>
         </div>
@@ -302,7 +427,18 @@ RETURNING used_calls, max_calls;
 UPDATE mint_window
 SET mint_count = mint_count + 1
 WHERE id = 1 AND mint_count &lt; max_mints
-RETURNING window_start, mint_count, window_sec, max_mints, pow_required;</code></pre>
+RETURNING window_start, mint_count, window_sec, max_mints, pow_required;
+
+/* Global anonymous spend breaker (DO instance "global:anonymous-budget") */
+UPDATE global_budget
+SET mint_count = mint_count + 1
+WHERE id = 1 AND mint_count &lt; max_mints
+RETURNING window_start, mint_count, window_sec, max_mints;
+
+/* RFC 9449 DPoP replay table: each proof jti is accepted exactly once */
+INSERT INTO dpop_jtis (jti, seen_at) VALUES (?, ?)
+ON CONFLICT(jti) DO NOTHING
+RETURNING jti;</code></pre>
           </div>
         </details>
       </div>
@@ -504,7 +640,7 @@ const upstreamResult = await executeProtectedUpstreamInference(upstreamReq, getU
         </div>
         <div class="blueprint-shift-card">
           <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>Anonymous IP/Origin buckets and lightweight PoW raise abuse cost but do not prove individual user identity; higher-value actions escalate to passkey-attested capabilities in <code>passkey-agent-caps</code>.</p>
+          <p>An HTTP <code>Origin</code> check only binds standards-compliant browsers. Without Turnstile secrets or Bot Management on this zone, the attestation gate runs in a labelled Fetch Metadata demo mode that <code>curl</code> can satisfy with forged headers. DPoP stops replay of stolen tokens but not scripts that mint with their own key; per-call user presence needs passkeys as in <code>passkey-agent-caps</code>.</p>
         </div>
       </div>
     </section>
@@ -521,7 +657,23 @@ const upstreamResult = await executeProtectedUpstreamInference(upstreamReq, getU
         <dt><a href="https://developers.cloudflare.com/durable-objects/api/alarms/" target="_blank" rel="noopener noreferrer">Durable Object <code>alarm()</code></a></dt>
         <dd>A scheduled wake-up callback that deletes expired session keys and redeemed Proof-of-Work challenges automatically after their lifetime ends.</dd>
         <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest" target="_blank" rel="noopener noreferrer">SHA-256 Proof-of-Work</a></dt>
-        <dd>A short client-side hash puzzle solved via <code>SubtleCrypto.digest()</code> that slows automated scripts trying to mint tokens in bulk without adding a third-party CAPTCHA.</dd>
+        <dd>A short client-side hash puzzle solved via <code>SubtleCrypto.digest()</code> that slows automated scripts trying to mint tokens in bulk without adding a third-party CAPTCHA. Adaptive mode raises it from 14 to 18 bits as mint volume rises.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Glossary/Forbidden_request_header" target="_blank" rel="noopener noreferrer">Forbidden request header</a></dt>
+        <dd>Headers such as <code>Origin</code> and <code>Sec-Fetch-*</code> that browsers set and page JavaScript cannot override. The rule binds browsers only; <code>curl</code> can send any value.</dd>
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc9449" target="_blank" rel="noopener noreferrer">RFC 9449 DPoP</a></dt>
+        <dd>Demonstrating Proof of Possession: each request carries a JWT signed by the client's private key, covering method, URL, time, a single-use <code>jti</code>, and the access token hash (<code>ath</code>). A copied token without the key is rejected.</dd>
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc7638" target="_blank" rel="noopener noreferrer">RFC 7638 JWK thumbprint</a></dt>
+        <dd>A SHA-256 hash of a public key's canonical JSON. The session token's <code>cnf.jkt</code> claim stores it so the server can compare each proof's key.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/CryptoKey/extractable" target="_blank" rel="noopener noreferrer">Non-extractable <code>CryptoKey</code></a></dt>
+        <dd>A WebCrypto key created with <code>extractable: false</code>. Page code can call <code>sign()</code> with it, but <code>exportKey()</code> fails, so the private key bytes cannot be copied into a <code>curl</code> script.</dd>
+        <dt><a href="https://developers.cloudflare.com/turnstile/get-started/server-side-validation/" target="_blank" rel="noopener noreferrer">Cloudflare Turnstile Siteverify</a></dt>
+        <dd>A browser challenge widget whose one-time token the server redeems at <code>challenges.cloudflare.com/turnstile/v0/siteverify</code>. This Worker uses the same issue-then-redeem contract; without <code>TURNSTILE_SECRET_KEY</code> it runs in a labelled demo mode.</dd>
+        <dt><a href="https://www.rfc-editor.org/rfc/rfc9576" target="_blank" rel="noopener noreferrer">RFC 9576 Privacy Pass</a></dt>
+        <dd>An architecture where an attester vouches for a client, an issuer signs unlinkable single-use tokens, and an origin redeems them, so a site can require proof of a real client without tracking it.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Glossary/Fetch_metadata_request_header" target="_blank" rel="noopener noreferrer">Fetch Metadata request headers</a></dt>
+        <dd><code>Sec-Fetch-Site</code>, <code>Sec-Fetch-Mode</code>, and <code>Sec-Fetch-Dest</code> describe how a browser request was initiated. Useful to filter naive scripts, but forgeable outside a browser.</dd>
+        <dt><a href="https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/" target="_blank" rel="noopener noreferrer">JA4 TLS fingerprint</a></dt>
+        <dd>A hash of the TLS ClientHello computed at the edge. A stock libcurl handshake differs from Chrome's, and forged HTTP headers do not change it.</dd>
       </dl>
     </details>
   </main>

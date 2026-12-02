@@ -9,6 +9,47 @@ import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
  * @property {number} max
  * @property {number} iat
  * @property {number} exp
+ * @property {{ jkt: string }} [cnf]
+ */
+
+/**
+ * @typedef {Object} MintPolicy
+ * @property {boolean} powRequired
+ * @property {boolean} adaptivePow
+ * @property {boolean} hardenedCaps
+ * @property {boolean} dpopRequired
+ * @property {boolean} requireAttestation
+ * @property {boolean} requireFetchMetadata
+ */
+
+/**
+ * @typedef {Object} GlobalBudgetStatus
+ * @property {string} scope
+ * @property {number} mintCount
+ * @property {number} maxMints
+ * @property {number} remainingMints
+ * @property {number} windowSec
+ * @property {number} windowResetAt
+ */
+
+/**
+ * @typedef {Object} DpopKey
+ * @property {CryptoKey} privateKey
+ * @property {{ kty: "EC", crv: "P-256", x: string, y: string }} publicJwk
+ * @property {string} jkt
+ */
+
+/**
+ * @typedef {Object} SimAttempt
+ * @property {string} label
+ * @property {string} path
+ * @property {string} curl
+ * @property {number} status
+ * @property {string | null} error
+ * @property {string | null} reason
+ * @property {string | null} blockedBy
+ * @property {string} mechanism
+ * @property {{ maxCalls: number, ttlSec: number, serverCapped: boolean, dpopBound: boolean }} [granted]
  */
 
 /**
@@ -31,6 +72,7 @@ import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
  * @property {number} windowSec
  * @property {number} windowResetAt
  * @property {boolean} powRequired
+ * @property {number} [powDifficultyBits]
  */
 
 /**
@@ -120,6 +162,8 @@ initEmbedBridge();
  *   rateLimit: RateLimitStatus | null,
  *   wireEntries: WireEntry[],
  *   ttlTimerId: number | null,
+ *   policy: MintPolicy,
+ *   dpopKey: DpopKey | null,
  * }}
  */
 const state = {
@@ -133,6 +177,15 @@ const state = {
   rateLimit: null,
   wireEntries: [],
   ttlTimerId: null,
+  policy: {
+    powRequired: false,
+    adaptivePow: false,
+    hardenedCaps: false,
+    dpopRequired: false,
+    requireAttestation: false,
+    requireFetchMetadata: false,
+  },
+  dpopKey: null,
 };
 
 const els = {
@@ -169,6 +222,17 @@ const els = {
   auditTbody: requireEl("audit-tbody", HTMLElement),
   wireLogCode: requireEl("wire-log-code", HTMLElement),
   tokenDecodedCode: requireEl("token-decoded-code", HTMLElement),
+  swHardenedCaps: requireEl("sw-hardened-caps", HTMLInputElement),
+  swDpop: requireEl("sw-dpop", HTMLInputElement),
+  swAttest: requireEl("sw-attest", HTMLInputElement),
+  swAdaptivePow: requireEl("sw-adaptive-pow", HTMLInputElement),
+  spoofPolicyPill: requireEl("spoof-policy-pill", HTMLElement),
+  dpopKeyStatus: requireEl("dpop-key-status", HTMLElement),
+  globalBudgetStatus: requireEl("global-budget-status", HTMLElement),
+  btnProbeSpoof: requireEl("btn-probe-spoof", HTMLButtonElement),
+  btnProbeSteal: requireEl("btn-probe-steal", HTMLButtonElement),
+  btnProbeDpopReplay: requireEl("btn-probe-dpop-replay", HTMLButtonElement),
+  spoofResult: requireEl("spoof-result", HTMLElement),
 };
 
 const utf8Encoder = new TextEncoder();
@@ -250,28 +314,145 @@ function countLeadingZeroBits(bytes) {
 }
 
 /**
+ * Batched SHA-256 search: 512 digests per await keeps 18-bit puzzles (~262k hashes) to a few seconds.
  * @param {string} nonce
  * @param {number} difficultyBits
  * @returns {Promise<{ solution: string, attempts: number, elapsedMs: number, leadingZeroBits: number }>}
  */
 async function solvePowInBrowser(nonce, difficultyBits) {
   const started = performance.now();
-  for (let i = 0; i < 400_000; i++) {
-    const solution = i.toString(36);
-    const digest = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", utf8Encoder.encode(`${nonce}:${solution}`)),
+  const batchSize = 512;
+  const maxIterations = 8_000_000;
+  for (let base = 0; base < maxIterations; base += batchSize) {
+    /** @type {string[]} */
+    const candidates = [];
+    for (let i = base; i < base + batchSize; i++) {
+      candidates.push(i.toString(36));
+    }
+    const digests = await Promise.all(
+      candidates.map((candidate) =>
+        crypto.subtle.digest("SHA-256", utf8Encoder.encode(`${nonce}:${candidate}`)),
+      ),
     );
-    const zeroBits = countLeadingZeroBits(digest);
-    if (zeroBits >= difficultyBits) {
-      return {
-        solution,
-        attempts: i + 1,
-        elapsedMs: Math.round(performance.now() - started),
-        leadingZeroBits: zeroBits,
-      };
+    for (let j = 0; j < digests.length; j++) {
+      const zeroBits = countLeadingZeroBits(new Uint8Array(digests[j]));
+      if (zeroBits >= difficultyBits) {
+        return {
+          solution: candidates[j],
+          attempts: base + j + 1,
+          elapsedMs: Math.round(performance.now() - started),
+          leadingZeroBits: zeroBits,
+        };
+      }
+    }
+    if (base > 0 && base % 65_536 === 0) {
+      setStatusText(`Solving ${difficultyBits}-bit SHA-256 PoW: ${base.toLocaleString()} hashes so far...`);
     }
   }
   throw new Error(`Browser PoW solver exceeded iteration cap for ${difficultyBits} bits`);
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function base64UrlEncodeText(text) {
+  return base64UrlEncode(utf8Encoder.encode(text));
+}
+
+/**
+ * Generates (once per page load) an ECDSA P-256 key pair whose private half is NON-extractable:
+ * this page can call sign(), but exportKey() on the private key throws, so it cannot be copied into curl.
+ * @returns {Promise<DpopKey>}
+ */
+async function ensureDpopKey() {
+  if (state.dpopKey) {
+    return state.dpopKey;
+  }
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
+    "sign",
+    "verify",
+  ]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  if (typeof jwk.x !== "string" || typeof jwk.y !== "string") {
+    throw new Error("P-256 public key export failed");
+  }
+  /** @type {{ kty: "EC", crv: "P-256", x: string, y: string }} */
+  const publicJwk = { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y };
+  const canonical = `{"crv":"P-256","kty":"EC","x":"${publicJwk.x}","y":"${publicJwk.y}"}`;
+  const jkt = base64UrlEncode(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", utf8Encoder.encode(canonical))),
+  );
+  state.dpopKey = { privateKey: pair.privateKey, publicJwk, jkt };
+  let exportBlocked = false;
+  try {
+    await crypto.subtle.exportKey("jwk", pair.privateKey);
+  } catch {
+    exportBlocked = true;
+  }
+  els.dpopKeyStatus.textContent = `DPoP key: P-256 · extractable=${String(pair.privateKey.extractable)} · exportKey(private) ${exportBlocked ? "throws" : "succeeded"} · jkt=${jkt.slice(0, 16)}…`;
+  return state.dpopKey;
+}
+
+/**
+ * Builds an RFC 9449 DPoP proof JWT (typ dpop+jwt, alg ES256) for one request.
+ * @param {string} method
+ * @param {string} path
+ * @param {string} [accessToken]
+ * @returns {Promise<string>}
+ */
+async function createDpopProof(method, path, accessToken) {
+  const key = await ensureDpopKey();
+  const target = new URL(path, window.location.href);
+  const header = { typ: "dpop+jwt", alg: "ES256", jwk: key.publicJwk };
+  /** @type {Record<string, string | number>} */
+  const payload = {
+    jti: crypto.randomUUID(),
+    htm: method.toUpperCase(),
+    htu: `${target.origin}${target.pathname}`,
+    iat: Math.floor(Date.now() / 1000),
+  };
+  if (accessToken) {
+    payload.ath = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", utf8Encoder.encode(accessToken))),
+    );
+  }
+  const signingInput = `${base64UrlEncodeText(JSON.stringify(header))}.${base64UrlEncodeText(JSON.stringify(payload))}`;
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key.privateKey,
+    utf8Encoder.encode(signingInput),
+  );
+  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+/**
+ * @param {string | null} token
+ * @returns {boolean}
+ */
+function tokenIsDpopBound(token) {
+  if (!token) {
+    return false;
+  }
+  try {
+    const payload = decodeBase64UrlJson(token.split(".")[1] ?? "");
+    const cnf = payload.cnf;
+    return Boolean(cnf && typeof cnf === "object" && "jkt" in cnf);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -283,9 +464,46 @@ function renderRateLimitStatus(rateLimit) {
   }
   state.rateLimit = rateLimit;
   state.powRequired = Boolean(rateLimit.powRequired);
-  els.togglePowGate.checked = state.powRequired;
-  const powLabel = state.powRequired ? "PoW ON" : "PoW OFF";
+  const bits = rateLimit.powDifficultyBits ?? 14;
+  const powLabel = state.powRequired ? `PoW ON (${bits} bits)` : "PoW OFF";
   els.valMintBudget.textContent = `Mint window: ${rateLimit.mintCount}/${rateLimit.maxMints} (${rateLimit.windowSec}s) · ${powLabel}`;
+}
+
+/**
+ * @param {MintPolicy | null | undefined} policy
+ */
+function renderPolicy(policy) {
+  if (!policy) {
+    return;
+  }
+  state.policy = policy;
+  els.togglePowGate.checked = policy.powRequired;
+  els.swHardenedCaps.checked = policy.hardenedCaps;
+  els.swDpop.checked = policy.dpopRequired;
+  els.swAttest.checked = policy.requireAttestation && policy.requireFetchMetadata;
+  els.swAdaptivePow.checked = policy.adaptivePow;
+
+  /** @type {string[]} */
+  const layers = ["Origin"];
+  if (policy.hardenedCaps) layers.push("caps");
+  if (policy.dpopRequired) layers.push("DPoP");
+  if (policy.requireAttestation) layers.push("attestation");
+  if (policy.requireFetchMetadata) layers.push("Fetch Metadata");
+  if (policy.adaptivePow) layers.push("adaptive PoW");
+  else if (policy.powRequired) layers.push("PoW");
+  const hardened = layers.length > 1;
+  els.spoofPolicyPill.textContent = hardened ? `Policy: ${layers.join(" + ")}` : "Policy: Origin only";
+  els.spoofPolicyPill.className = hardened ? "http-pill http-ok" : "http-pill http-warn";
+}
+
+/**
+ * @param {GlobalBudgetStatus | null | undefined} budget
+ */
+function renderGlobalBudget(budget) {
+  if (!budget) {
+    return;
+  }
+  els.globalBudgetStatus.textContent = `Global budget (all IPs): ${budget.mintCount}/${budget.maxMints} mints per ${Math.round(budget.windowSec / 60)} min`;
 }
 
 function updateTtlDisplay() {
@@ -514,7 +732,12 @@ function renderDownstreamOutput(status, payload) {
     const powNote = payload.powVerified
       ? ` PoW verified (${payload.powLeadingZeroBits} leading zero bits).`
       : "";
-    summary.textContent = `Minted ${payload.maxCalls}-call capability token bound to ${payload.payload?.org ?? payload.allowedOrigin}. Remaining quota: ${payload.remainingCalls}/${payload.maxCalls}.${powNote}`;
+    const capNote = payload.serverCapped
+      ? ` Server caps applied (requested ${payload.requested?.maxCalls ?? "?"} calls / ${payload.requested?.ttlSec ?? "?"}s, granted ${payload.maxCalls} / ${payload.ttlSec}s).`
+      : "";
+    const dpopNote = payload.dpopBound ? ` DPoP-bound to jkt ${String(payload.dpopJkt).slice(0, 12)}….` : "";
+    const attNote = payload.attestationVerified ? ` Attestation redeemed (${payload.attestationMode}).` : "";
+    summary.textContent = `Minted ${payload.maxCalls}-call capability token bound to ${payload.payload?.org ?? payload.allowedOrigin}. Remaining quota: ${payload.remainingCalls}/${payload.maxCalls}.${powNote}${capNote}${dpopNote}${attNote}`;
 
     children.push(title, summary);
   } else {
@@ -626,6 +849,9 @@ async function apiExchange(method, path, headers, bodyObj) {
     const tokenPart = loggedHeaders.Authorization;
     loggedHeaders.Authorization = `${tokenPart.slice(0, 46)}…${tokenPart.slice(-16)}`;
   }
+  if (loggedHeaders.DPoP && loggedHeaders.DPoP.length > 64) {
+    loggedHeaders.DPoP = `${loggedHeaders.DPoP.slice(0, 40)}…${loggedHeaders.DPoP.slice(-16)}`;
+  }
 
   appendWireEntry({
     timestamp: new Date().toISOString(),
@@ -645,6 +871,12 @@ async function apiExchange(method, path, headers, bodyObj) {
   if (responseBody && typeof responseBody.rateLimit === "object") {
     renderRateLimitStatus(responseBody.rateLimit);
   }
+  if (responseBody && responseBody.policy && typeof responseBody.policy === "object") {
+    renderPolicy(responseBody.policy);
+  }
+  if (responseBody && responseBody.globalBudget && typeof responseBody.globalBudget === "object") {
+    renderGlobalBudget(responseBody.globalBudget);
+  }
 
   return { status: response.status, data: responseBody };
 }
@@ -656,6 +888,7 @@ async function apiExchange(method, path, headers, bodyObj) {
  *   bindOrigin?: string,
  *   updateActiveSession?: boolean,
  *   skipPowSolve?: boolean,
+ *   forceDpop?: boolean,
  * }} opts
  */
 async function mintSession({
@@ -664,11 +897,25 @@ async function mintSession({
   bindOrigin,
   updateActiveSession = true,
   skipPowSolve = false,
+  forceDpop = false,
 }) {
   /** @type {Record<string, unknown>} */
   const payload = { maxCalls, ttlSec };
   if (bindOrigin) {
     payload.bindOrigin = bindOrigin;
+  }
+
+  if (state.policy.requireAttestation) {
+    // Production: render the Turnstile widget and send its token here as { turnstileToken }.
+    const attRes = await apiExchange("POST", "/api/session/attest", {}, {});
+    if (attRes.status !== 200 || !attRes.data.attestation) {
+      if (updateActiveSession) {
+        renderHttpPill(attRes.status, attRes.data.error ?? "attest_rejected");
+        renderDownstreamOutput(attRes.status, attRes.data);
+      }
+      return attRes;
+    }
+    payload.attestation = attRes.data.attestation.token;
   }
 
   if (state.powRequired && !skipPowSolve) {
@@ -685,7 +932,13 @@ async function mintSession({
     );
   }
 
-  const { status, data } = await apiExchange("POST", "/api/session/mint", {}, payload);
+  /** @type {Record<string, string>} */
+  const mintHeaders = {};
+  if (state.policy.dpopRequired || forceDpop) {
+    mintHeaders.DPoP = await createDpopProof("POST", "/api/session/mint");
+  }
+
+  const { status, data } = await apiExchange("POST", "/api/session/mint", mintHeaders, payload);
 
   if (status === 200 && data.ok && updateActiveSession) {
     state.sessionId = data.sessionId;
@@ -714,6 +967,7 @@ async function mintSession({
  *   mode: string,
  *   extraHeaders?: Record<string, string>,
  *   updateLedgerState?: boolean,
+ *   dpopProofOverride?: string,
  * }} opts
  */
 async function invokeProxyInfer({
@@ -722,11 +976,18 @@ async function invokeProxyInfer({
   mode,
   extraHeaders = {},
   updateLedgerState = true,
+  dpopProofOverride,
 }) {
   /** @type {Record<string, string>} */
   const headers = { ...extraHeaders };
   if (token) {
-    headers.Authorization = `Bearer ${token}`;
+    // DPoP-bound tokens (cnf.jkt) use the RFC 9449 "DPoP" scheme plus a fresh per-request proof.
+    if (dpopProofOverride || tokenIsDpopBound(token)) {
+      headers.Authorization = `DPoP ${token}`;
+      headers.DPoP = dpopProofOverride ?? (await createDpopProof("POST", "/api/proxy/infer", token));
+    } else {
+      headers.Authorization = `Bearer ${token}`;
+    }
   }
 
   const { status, data } = await apiExchange("POST", "/api/proxy/infer", headers, {
@@ -783,6 +1044,12 @@ async function loadMintPolicy() {
     if (policyRes.ok && policyData.rateLimit) {
       renderRateLimitStatus(policyData.rateLimit);
     }
+    if (policyRes.ok && policyData.policy) {
+      renderPolicy(policyData.policy);
+    }
+    if (policyRes.ok && policyData.globalBudget) {
+      renderGlobalBudget(policyData.globalBudget);
+    }
     if (healthRes.ok && healthData.ok) {
       const prefix = typeof healthData.upstreamSecretSha256Prefix === "string"
         ? healthData.upstreamSecretSha256Prefix
@@ -821,8 +1088,13 @@ function setControlsBusy(busy) {
     els.btnTryExhaust,
     els.btnTryAttacks,
     els.btnTryFalsify,
+    els.btnProbeSpoof,
+    els.btnProbeSteal,
+    els.btnProbeDpopReplay,
   ];
-  els.togglePowGate.disabled = busy;
+  for (const sw of [els.togglePowGate, els.swHardenedCaps, els.swDpop, els.swAttest, els.swAdaptivePow]) {
+    sw.disabled = busy;
+  }
   for (const btn of buttons) {
     if (busy) {
       btn.setAttribute("data-was-disabled", btn.disabled ? "1" : "0");
@@ -1101,6 +1373,280 @@ els.btnTryFalsify.addEventListener("click", () => {
         `Try 4 complete: direct upstream -> HTTP ${directRes.status} (${directRes.data.error}); mint burst -> HTTP ${limitRes.status} (${limitRes.data.error ?? "ok"}).`,
       );
     }
+  });
+});
+
+/* ------------------------------------------------------------------------------------------
+ * Anti-curl Spoofing Lab: live defense switches + attack probes
+ * ---------------------------------------------------------------------------------------- */
+
+/**
+ * @param {HTMLInputElement} input
+ * @param {(checked: boolean) => Partial<MintPolicy>} toUpdate
+ * @param {string} label
+ */
+function bindPolicySwitch(input, toUpdate, label) {
+  input.addEventListener("change", () => {
+    const desired = input.checked;
+    void runWithBusy(`${desired ? "Enabling" : "Disabling"} ${label}...`, async () => {
+      if (desired && input === els.swDpop) {
+        await ensureDpopKey();
+      }
+      const res = await apiExchange("POST", "/api/session/mint-policy", {}, toUpdate(desired));
+      if (res.status === 200 && res.data.policy) {
+        setStatusText(
+          `${label} ${desired ? "enabled" : "disabled"} for your Origin+IP bucket. Rerun the attack probes to compare.`,
+        );
+      } else {
+        input.checked = !desired;
+        setStatusText(`Failed to update ${label} (HTTP ${res.status}).`);
+      }
+    });
+  });
+}
+
+bindPolicySwitch(els.swHardenedCaps, (on) => ({ hardenedCaps: on }), "Tight server caps");
+bindPolicySwitch(els.swDpop, (on) => ({ dpopRequired: on }), "DPoP sender-constrained tokens");
+bindPolicySwitch(
+  els.swAttest,
+  (on) => ({ requireAttestation: on, requireFetchMetadata: on }),
+  "Browser attestation + Fetch Metadata gate",
+);
+bindPolicySwitch(els.swAdaptivePow, (on) => ({ adaptivePow: on }), "Adaptive PoW");
+
+/**
+ * @param {string} url
+ * @param {Record<string, string>} headers
+ * @param {unknown} body
+ * @returns {string}
+ */
+function buildCurlCommand(url, headers, body) {
+  /** @param {string} value */
+  const quote = (value) => `'${value.replace(/'/g, "'\\''")}'`;
+  const lines = [`curl -i -X POST ${quote(url)}`];
+  for (const [key, value] of Object.entries(headers)) {
+    lines.push(`  -H ${quote(`${key}: ${value}`)}`);
+  }
+  lines.push(`  --data ${quote(JSON.stringify(body))}`);
+  return lines.join(" \\\n");
+}
+
+/**
+ * @param {SimAttempt & { legit?: boolean }} attempt
+ * @returns {HTMLElement}
+ */
+function renderAttempt(attempt) {
+  const wrap = document.createElement("div");
+  wrap.className = "spoof-attempt";
+
+  const head = document.createElement("div");
+  head.className = "spoof-attempt-head";
+  const label = document.createElement("strong");
+  label.textContent = attempt.label;
+  const pill = document.createElement("span");
+  const ok = attempt.status >= 200 && attempt.status < 300;
+  if (ok) {
+    pill.className = attempt.legit ? "http-pill http-ok" : "http-pill http-err";
+    pill.textContent = attempt.legit ? `HTTP ${attempt.status} · ok` : `HTTP ${attempt.status} · LEAKED`;
+  } else {
+    pill.className = attempt.legit ? "http-pill http-err" : "http-pill http-ok";
+    pill.textContent = `HTTP ${attempt.status} · ${attempt.error ?? "blocked"}`;
+  }
+  head.append(label, pill);
+  wrap.appendChild(head);
+
+  if (attempt.blockedBy) {
+    const layer = document.createElement("p");
+    layer.className = "spoof-layer";
+    layer.textContent = `Blocked by: ${attempt.blockedBy}`;
+    wrap.appendChild(layer);
+  }
+  if (attempt.granted) {
+    const granted = document.createElement("p");
+    granted.className = "spoof-layer";
+    granted.textContent = `Granted: ${attempt.granted.maxCalls} calls / ${attempt.granted.ttlSec}s${attempt.granted.serverCapped ? " (server-capped)" : ""}${attempt.granted.dpopBound ? " (DPoP-bound)" : ""}`;
+    wrap.appendChild(granted);
+  }
+
+  const mechanism = document.createElement("p");
+  mechanism.textContent = attempt.mechanism;
+  wrap.appendChild(mechanism);
+
+  if (attempt.curl) {
+    const pre = document.createElement("pre");
+    pre.className = "code-view spoof-curl";
+    pre.tabIndex = 0;
+    const code = document.createElement("code");
+    pre.appendChild(code);
+    highlightElement(code, attempt.curl, "wire");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn btn-secondary copy-btn";
+    copy.textContent = "Copy curl command";
+    copy.addEventListener("click", () => {
+      void navigator.clipboard.writeText(attempt.curl).then(
+        () => {
+          copy.textContent = "Copied";
+        },
+        () => {
+          copy.textContent = "Clipboard unavailable";
+        },
+      );
+    });
+    wrap.append(pre, copy);
+  }
+  return wrap;
+}
+
+/**
+ * @param {string} title
+ * @param {boolean} leaked
+ * @param {string} summaryText
+ * @param {Array<SimAttempt & { legit?: boolean }>} attempts
+ */
+function renderSpoofResult(title, leaked, summaryText, attempts) {
+  const row = document.createElement("div");
+  row.className = "spoof-verdict-row";
+  const verdict = document.createElement("span");
+  verdict.className = leaked ? "http-pill http-err" : "http-pill http-ok";
+  verdict.textContent = leaked ? `LEAKED · ${title}` : `BLOCKED · ${title}`;
+  const summary = document.createElement("p");
+  summary.textContent = summaryText;
+  row.append(verdict, summary);
+  els.spoofResult.replaceChildren(row, ...attempts.map(renderAttempt));
+}
+
+/**
+ * @param {Record<string, any>} data
+ * @returns {Array<SimAttempt>}
+ */
+function readSimAttempts(data) {
+  return Array.isArray(data.attempts) ? /** @type {SimAttempt[]} */ (data.attempts) : [];
+}
+
+els.btnProbeSpoof.addEventListener("click", () => {
+  void runWithBusy("Probe 1: replaying a raw curl -H \"Origin: ...\" mint against the live policy...", async () => {
+    const res = await apiExchange("POST", "/api/simulate/curl-spoof", {}, { scenario: "spoof-mint" });
+    if (res.status !== 200) {
+      renderSpoofResult("simulator error", false, res.data.reason ?? `HTTP ${res.status}`, []);
+      return;
+    }
+    const attempts = readSimAttempts(res.data);
+    const leaked = res.data.verdict === "leaked";
+    const first = attempts[0];
+    renderSpoofResult(
+      "curl -H \"Origin: ...\" spoof",
+      leaked,
+      leaked
+        ? `The server accepted a forged Origin from curl${first?.granted?.serverCapped ? ", but caps bounded the session" : ""}. ${res.data.caveat ?? ""}`
+        : `Stopped at: ${first?.blockedBy ?? "server policy"}. ${res.data.caveat ?? ""}`,
+      attempts,
+    );
+    setStatusText(
+      `Probe 1: curl spoof mint -> HTTP ${first?.status ?? res.status}${first?.error ? ` (${first.error})` : " (leaked)"}.`,
+    );
+  });
+});
+
+els.btnProbeSteal.addEventListener("click", () => {
+  const { prompt, mode } = getFormInputs();
+  void runWithBusy("Probe 2: capturing this page's session token and replaying it from curl...", async () => {
+    const expired = !state.expiresAt || state.expiresAt <= Math.floor(Date.now() / 1000) + 3;
+    const exhausted = state.usedCalls >= state.maxCalls;
+    const wantsBinding = state.policy.dpopRequired;
+    if (!state.token || expired || exhausted || tokenIsDpopBound(state.token) !== wantsBinding) {
+      const minted = await mintSession({ maxCalls: 3, ttlSec: 120 });
+      if (minted.status !== 200 || !state.token) {
+        setStatusText(`Probe 2 halted: victim mint failed (HTTP ${minted.status}: ${minted.data.error ?? "error"}).`);
+        return;
+      }
+    }
+    const stolen = state.token;
+    const res = await apiExchange("POST", "/api/simulate/curl-spoof", {}, {
+      scenario: "replay-stolen-token",
+      token: stolen,
+    });
+    if (res.status !== 200) {
+      renderSpoofResult("simulator error", false, res.data.reason ?? `HTTP ${res.status}`, []);
+      return;
+    }
+    const attempts = readSimAttempts(res.data);
+    const leaked = res.data.verdict === "leaked";
+    renderSpoofResult(
+      "stolen token replayed from curl",
+      leaked,
+      leaked
+        ? "A plain bearer token works from any machine. Turn on the DPoP switch and rerun: the token becomes useless without this page's non-extractable key."
+        : "The session is DPoP-bound: the copied token string is rejected without a proof from the bound private key.",
+      attempts,
+    );
+    await refreshLedger();
+    // Keep the legit owner's call working after the probe: confirm with a real DPoP-signed call.
+    if (!leaked && state.token) {
+      await invokeProxyInfer({ token: state.token, prompt, mode });
+    }
+    setStatusText(
+      `Probe 2: stolen token replay -> ${attempts.map((a) => `HTTP ${a.status}${a.error ? ` ${a.error}` : ""}`).join(", ")}.`,
+    );
+  });
+});
+
+els.btnProbeDpopReplay.addEventListener("click", () => {
+  const { prompt, mode } = getFormInputs();
+  void runWithBusy("Probe 3: minting a DPoP-bound session and sending one proof twice...", async () => {
+    const minted = await mintSession({ maxCalls: 3, ttlSec: 120, forceDpop: true });
+    if (minted.status !== 200 || !state.token) {
+      setStatusText(`Probe 3 halted: DPoP mint failed (HTTP ${minted.status}: ${minted.data.error ?? "error"}).`);
+      return;
+    }
+    const token = state.token;
+    const proof = await createDpopProof("POST", "/api/proxy/infer", token);
+    const first = await invokeProxyInfer({ token, prompt, mode, dpopProofOverride: proof });
+    const second = await invokeProxyInfer({ token, prompt, mode, dpopProofOverride: proof });
+    const inferUrl = new URL("/api/proxy/infer", window.location.href).href;
+    const replayHeaders = {
+      Origin: window.location.origin,
+      "Content-Type": "application/json",
+      Authorization: `DPoP ${token}`,
+      DPoP: proof,
+    };
+    const leaked = second.status === 200;
+    renderSpoofResult(
+      "DPoP proof replay",
+      leaked,
+      "Proof jti values are recorded in the QuotaLedger dpop_jtis SQLite table with a PRIMARY KEY, so the second use of the same proof fails atomically. The copied curl command below fails the same way.",
+      [
+        {
+          label: "1. Browser sends the proof once (non-extractable key)",
+          path: "/api/proxy/infer",
+          curl: "",
+          status: first.status,
+          error: first.data.ok ? null : (first.data.error ?? null),
+          reason: first.data.reason ?? null,
+          blockedBy: null,
+          mechanism: first.data.dpopVerified
+            ? "ES256 signature, htm, htu, iat, ath and jkt verified; jti recorded; one quota call debited."
+            : (first.data.reason ?? "Rejected"),
+          legit: true,
+        },
+        {
+          label: "2. Attacker replays the identical captured proof",
+          path: "/api/proxy/infer",
+          curl: buildCurlCommand(inferUrl, replayHeaders, { prompt, mode }),
+          status: second.status,
+          error: second.data.ok ? null : (second.data.error ?? null),
+          reason: second.data.reason ?? null,
+          blockedBy: second.status === 200 ? null : "DPoP jti replay table",
+          mechanism:
+            second.status === 200
+              ? "Unexpected: the replayed proof was accepted."
+              : (second.data.reason ?? "Rejected"),
+        },
+      ],
+    );
+    setStatusText(
+      `Probe 3: first proof -> HTTP ${first.status}; same proof again -> HTTP ${second.status} (${second.data.error ?? "ok"}).`,
+    );
   });
 });
 

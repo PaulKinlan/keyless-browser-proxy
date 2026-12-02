@@ -1648,3 +1648,258 @@ progress {
   line-height: 1.5;
   color: var(--ink-muted);
 }
+
+/* Anti-curl Spoofing Lab */
+.spoof-lab .section-header-row h2 {
+  min-inline-size: 0;
+}
+
+.spoof-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 1.1rem;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .spoof-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.spoof-panel {
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  padding: 1rem 1.1rem;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.defense-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.defense-switches legend {
+  font-family: var(--font-serif);
+  font-size: 1.06rem;
+  font-weight: 600;
+  padding-inline: 0.3rem;
+}
+
+.defense-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.6rem;
+  align-items: start;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  cursor: pointer;
+}
+
+.defense-switch:has(input:checked) {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+
+.defense-switch input[type="checkbox"] {
+  inline-size: 1.05rem;
+  block-size: 1.05rem;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  accent-color: var(--ok);
+}
+
+.defense-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-inline-size: 0;
+}
+
+.defense-switch-text strong {
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.defense-switch-text span {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.defense-switches .mono-meta {
+  margin: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.spoof-caveat {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  padding: 0.5rem 0.65rem;
+}
+
+.probe-panel h3 {
+  margin-block-end: 0.75rem;
+}
+
+.probe-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-block-end: 0.9rem;
+}
+
+.probe-buttons .btn {
+  text-align: start;
+}
+
+.probe-buttons .btn code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.spoof-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  padding: 0.85rem 0.95rem;
+  font-size: 0.88rem;
+  min-inline-size: 0;
+}
+
+.spoof-verdict-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.spoof-verdict-row p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.84rem;
+}
+
+.spoof-attempt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-block-start: 0.7rem;
+  border-block-start: 1px solid var(--hairline);
+  min-inline-size: 0;
+}
+
+.spoof-attempt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.spoof-attempt-head strong {
+  font-size: 0.88rem;
+}
+
+.spoof-attempt p {
+  margin: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.spoof-layer {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.spoof-curl {
+  max-block-size: 220px;
+  font-size: 0.76rem;
+}
+
+.copy-btn {
+  align-self: flex-start;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.78rem;
+}
+
+.matrix-heading {
+  margin-block: 1.25rem 0.6rem;
+}
+
+.table-wrap.matrix-wrap {
+  max-block-size: none;
+  background: var(--surface);
+}
+
+.defense-matrix {
+  width: 100%;
+  min-inline-size: 760px;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  text-align: start;
+}
+
+.defense-matrix th,
+.defense-matrix td {
+  padding: 0.55rem 0.65rem;
+  border-block-end: 1px solid var(--hairline);
+  vertical-align: top;
+  text-align: start;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.defense-matrix th {
+  white-space: nowrap;
+}
+
+.defense-matrix thead th {
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.defense-matrix tbody th {
+  font-weight: 600;
+  white-space: normal;
+  min-inline-size: 12rem;
+}
+
+.defense-matrix tbody tr:last-child th,
+.defense-matrix tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.verdict-yes {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.verdict-no {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.verdict-partial {
+  color: var(--warn);
+  font-weight: 600;
+}

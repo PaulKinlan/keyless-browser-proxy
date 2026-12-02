@@ -19,6 +19,18 @@ Standalone Web + Edge security prototype demonstrating how browser clients invok
    - `POST /api/proxy/infer` routes `sid` to the session's `QuotaLedger` instance, verifies the HMAC-SHA256 signature, `exp` timestamp, and `Origin` binding, and performs a single-statement atomic SQLite conditional increment (`UPDATE session_state SET used_calls = used_calls + 1 WHERE id = 1 AND used_calls < max_calls RETURNING used_calls, max_calls`).
    - `GET /api/session/:sessionId/ledger` returns quota usage and the SQLite `audit_log` without exposing `hmac_secret`.
 
+## Anti-`curl` spoofing layers
+
+`Origin` is a forbidden header only inside browsers; `curl -H "Origin: ..."` forges it. With every switch off, a forged-Origin mint returns `200` with up to 25 calls / 600 s. The lab adds composable layers (switches are scoped to the caller's Origin+IP bucket via `POST /api/session/mint-policy`; in production they would be fixed server config):
+
+- **Server caps (`hardenedCaps`)**: mint ignores client `maxCalls`/`ttlSec` and clamps to 2 calls / 30 s (`serverCapped: true`).
+- **Global spend breaker**: one `MintRateLimiter` instance named `global:anonymous-budget` caps mints across all IPs (240 / 10 min, `429 global_budget_exhausted`). Always on.
+- **Adaptive PoW (`adaptivePow`)**: difficulty rises 14 → 16 → 18 bits with recent mints; stale low-difficulty challenges fail with `pow_insufficient_difficulty`.
+- **Fetch Metadata (`requireFetchMetadata`)**: `Sec-Fetch-Site` same-origin (or trusted cross-site embed) + `Sec-Fetch-Mode: cors`. Defense in depth only; forgeable from curl.
+- **Attestation (`requireAttestation`)**: `POST /api/session/attest` issues a single-use, origin-bound, HMAC-signed token redeemed once at mint. With `TURNSTILE_SECRET_KEY` set it requires a Turnstile Siteverify success; otherwise it runs a labelled Fetch Metadata demo mode. Bot Management zones also reject low `request.cf.botManagement.score`.
+- **DPoP (`dpopRequired`, RFC 9449)**: the page generates a non-extractable P-256 key; mint binds the session to its RFC 7638 thumbprint (`cnf.jkt`); `/api/proxy/infer` requires `Authorization: DPoP <token>` + a fresh ES256 proof (`htm`, `htu`, `iat`, `ath`) and records each `jti` in the `dpop_jtis` SQLite table. Errors: `401 dpop_required | dpop_invalid | dpop_jkt_mismatch | dpop_ath_mismatch | dpop_replay_detected`.
+- **`POST /api/simulate/curl-spoof`**: `{"scenario":"spoof-mint"}` or `{"scenario":"replay-stolen-token","token":"..."}` routes a curl-shaped request through the real handlers under the live policy and returns statuses, the blocking layer, and a copyable `curl` command.
+
 ## Development & Verification
 
 ```sh
