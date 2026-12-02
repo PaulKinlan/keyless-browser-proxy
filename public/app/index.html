@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>DocPulse — Release-Note &amp; PR Risk Auditor (Zero Browser API Keys)</title>
+  <link rel="stylesheet" href="/app/docpulse.css">
+</head>
+<body>
+  <a href="#app-main" class="skip-link">Skip to main content</a>
+
+  <header class="dp-topbar">
+    <div class="dp-container dp-topbar-inner">
+      <a class="dp-back" href="/">&larr; Protocol Explainer &amp; Anti-curl Lab (/)</a>
+      <span class="dp-pill dp-pill-neutral" id="calls-pill" aria-live="polite">Free audits: not started</span>
+    </div>
+  </header>
+
+  <main id="app-main" class="dp-container dp-main" tabindex="-1">
+    <section class="dp-hero">
+      <p class="dp-eyebrow">DocPulse</p>
+      <h1>Release-note &amp; PR risk auditor</h1>
+      <p class="dp-lead">Paste a changelog, release note, or pull request description and get a security-focused audit. The page holds no API key: each audit runs on a short-lived session token that only works with a signing key this browser tab cannot export.</p>
+    </section>
+
+    <section class="dp-card" aria-labelledby="input-heading">
+      <h2 id="input-heading" class="dp-card-title">What should we audit?</h2>
+      <div class="dp-presets" role="group" aria-label="Sample pull requests">
+        <span class="dp-presets-label">Try a sample:</span>
+        <button type="button" class="dp-chip" data-preset="0">v4.2 &middot; client-side OpenAI key</button>
+        <button type="button" class="dp-chip" data-preset="1">PR #1187 &middot; CORS wildcard for partners</button>
+        <button type="button" class="dp-chip" data-preset="2">Release 2.8 &middot; on-device summaries</button>
+      </div>
+      <form id="audit-form" class="dp-form">
+        <label for="audit-text" class="dp-label">Release note or PR description</label>
+        <textarea id="audit-text" name="text" rows="9" maxlength="2000" required placeholder="Paste a changelog entry, release note, or PR description (up to 2,000 characters)."></textarea>
+        <div class="dp-form-row">
+          <fieldset class="dp-modes">
+            <legend class="dp-label">Audit mode</legend>
+            <label class="dp-mode"><input type="radio" name="mode" value="risk-audit" checked> <span>Security risk audit</span></label>
+            <label class="dp-mode"><input type="radio" name="mode" value="edge-architecture"> <span>Architecture review</span></label>
+            <label class="dp-mode"><input type="radio" name="mode" value="token-summary"> <span>Change summary</span></label>
+          </fieldset>
+          <button type="submit" id="btn-run-audit" class="dp-btn">Run Security Audit</button>
+        </div>
+        <p class="dp-status" id="audit-status" role="status" aria-live="polite">Ready.</p>
+      </form>
+    </section>
+
+    <section class="dp-card dp-report" id="report" aria-labelledby="report-heading" hidden>
+      <div class="dp-report-head">
+        <h2 id="report-heading" class="dp-card-title">Audit report</h2>
+        <span class="dp-pill" id="risk-pill">Risk: &mdash;</span>
+      </div>
+      <p class="dp-summary" id="report-summary"></p>
+      <dl class="dp-metrics">
+        <div><dt>Words</dt><dd id="metric-words">&mdash;</dd></div>
+        <div><dt>Est. tokens</dt><dd id="metric-tokens">&mdash;</dd></div>
+        <div><dt>Mode</dt><dd id="metric-mode">&mdash;</dd></div>
+        <div><dt>Digest</dt><dd id="metric-digest">&mdash;</dd></div>
+      </dl>
+      <h3 class="dp-subhead">Findings</h3>
+      <ul class="dp-findings" id="report-findings"></ul>
+      <h3 class="dp-subhead">Recommendations</h3>
+      <ol class="dp-recs" id="report-recs"></ol>
+    </section>
+
+    <details class="dp-card dp-proof" id="proof-drawer">
+      <summary>Zero-Key Proof: what this tab holds and what it sends</summary>
+      <div class="dp-proof-body">
+        <ul class="dp-proof-list" id="proof-list">
+          <li><span class="dp-proof-k">API keys in page code or storage</span><span class="dp-proof-v">0</span></li>
+          <li><span class="dp-proof-k">DPoP signing key</span><span class="dp-proof-v" id="proof-key">generating&hellip;</span></li>
+        </ul>
+        <h3 class="dp-subhead">Last request</h3>
+        <pre class="dp-code" id="proof-request" tabindex="0">No audit sent yet.</pre>
+        <p class="dp-proof-note">
+          The session token is bound (<code>cnf.jkt</code>) to a P-256 key generated with <code>extractable: false</code>. Every audit carries a fresh <a href="https://www.rfc-editor.org/rfc/rfc9449" target="_blank" rel="noopener noreferrer">RFC 9449 DPoP</a> proof signed by that key, so a copied token is rejected elsewhere. The real upstream credential is attached by the Cloudflare Worker after the Durable Object quota check and never reaches this page. See the <a href="/">protocol explainer and anti-curl lab</a> for the attack probes.
+        </p>
+      </div>
+    </details>
+  </main>
+
+  <footer class="dp-footer">
+    <div class="dp-container">
+      <p>DocPulse runs on <a href="https://github.com/PaulKinlan/keyless-browser-proxy" target="_blank" rel="noopener noreferrer">keyless-browser-proxy</a>. Audits use a deterministic analysis backend behind the same token, quota, and DPoP checks a paid model API would sit behind.</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/app/docpulse.js"></script>
+</body>
+</html>

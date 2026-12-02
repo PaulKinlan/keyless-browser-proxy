@@ -1903,3 +1903,43 @@ progress {
   color: var(--warn);
   font-weight: 600;
 }
+
+/* DocPulse call to action */
+.app-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+  margin: 0.85rem 0 1rem;
+}
+
+.app-cta {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.55rem 1rem;
+  border-radius: 8px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+
+.app-cta:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+}
+
+.app-cta-note {
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+  max-inline-size: 52ch;
+}
+
+.embed-strip-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+}

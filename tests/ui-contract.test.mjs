@@ -50,3 +50,34 @@ test("client keeps strict-CSP hygiene and generates a non-extractable DPoP key",
   assert.doesNotMatch(html, banned);
   assert.doesNotMatch(app, banned);
 });
+
+const appHtml = readFileSync(new URL("../public/app/index.html", import.meta.url), "utf8");
+const appJs = readFileSync(new URL("../public/app/docpulse.js", import.meta.url), "utf8");
+const appCss = readFileSync(new URL("../public/app/docpulse.css", import.meta.url), "utf8");
+
+test("DocPulse /app page: back link, presets, Run Security Audit, Zero-Key Proof drawer, external module only", () => {
+  assert.match(appHtml, /&larr; Protocol Explainer &amp; Anti-curl Lab \(\/\)/);
+  assert.match(appHtml, />Run Security Audit</);
+  assert.equal((appHtml.match(/class="dp-chip" data-preset="/g) ?? []).length, 3);
+  assert.match(appHtml, /Zero-Key Proof/);
+  assert.match(appHtml, /<script type="module" src="\/app\/docpulse\.js"><\/script>/);
+  assert.match(appHtml, /<link rel="stylesheet" href="\/app\/docpulse\.css">/);
+  assert.doesNotMatch(appHtml, /<script>|\sstyle="|\son[a-z]+="/i);
+  for (const tag of appHtml.match(/<a\b[^>]*href="https?:\/\/[^"]+"[^>]*>/gi) ?? []) {
+    assert.match(tag, /target="_blank"/);
+    assert.match(tag, /rel="noopener noreferrer"/);
+  }
+  assert.match(html, /Open Real-World App: DocPulse \(\/app\) &#8599;/);
+});
+
+test("DocPulse client uses a non-extractable DPoP key, attestation, and DOM-only rendering", () => {
+  assert.match(appJs, /generateKey\(\{ name: "ECDSA", namedCurve: "P-256" \}, false,/);
+  assert.match(appJs, /"\/api\/session\/attest"/);
+  assert.match(appJs, /Authorization: `DPoP \$\{token\}`, DPoP: proof\.jwt/);
+  assert.match(appJs, /typ: "dpop\+jwt", alg: "ES256"/);
+  assert.doesNotMatch(appJs, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+  assert.doesNotMatch(appCss, /overflow-wrap:\s*anywhere|word-break:\s*break-all/);
+  const banned = /\b(thinks|believes|knows|understands|wants|learns|remembers)\b/i;
+  assert.doesNotMatch(appHtml, banned);
+  assert.doesNotMatch(appJs, banned);
+});

@@ -17,6 +17,9 @@ export function isNoCacheAssetPath(pathname: string): boolean {
     pathname === "/index.html" ||
     pathname === "/styles.css" ||
     pathname === "/app.js" ||
+    pathname === "/app" ||
+    pathname === "/app/" ||
+    (pathname.startsWith("/app/") && (pathname.endsWith(".js") || pathname.endsWith(".css") || pathname.endsWith(".html"))) ||
     (pathname.startsWith("/lib/") && pathname.endsWith(".js"))
   );
 }
@@ -50,7 +53,11 @@ export function applyStaticAssetHeaders(
   const headers = new Headers(response.headers);
   const contentType = headers.get("Content-Type") ?? "";
   const isHtml =
-    pathname === "/" || pathname === "/index.html" || contentType.includes("text/html");
+    pathname === "/" ||
+    pathname === "/index.html" ||
+    pathname === "/app" ||
+    pathname === "/app/" ||
+    contentType.includes("text/html");
 
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");

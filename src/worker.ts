@@ -1224,6 +1224,27 @@ async function routeRequest(
     );
   }
 
+  // DocPulse consumer app: serve /app and /app/ directly with 200 (never a trailing-slash redirect).
+  if ((pathname === "/app" || pathname === "/app/") && (request.method === "GET" || request.method === "HEAD")) {
+    const assetInit = { method: "GET", headers: request.headers };
+    let appResponse = await env.ASSETS.fetch(new Request(new URL("/app/", url.origin), assetInit));
+    if (appResponse.status >= 300 && appResponse.status < 400) {
+      appResponse = await env.ASSETS.fetch(new Request(new URL("/app/index.html", url.origin), assetInit));
+    }
+    if (appResponse.status >= 300 && appResponse.status < 400) {
+      appResponse = await env.ASSETS.fetch(new Request(new URL("/app/index", url.origin), assetInit));
+    }
+    const body = request.method === "HEAD" ? null : appResponse.body;
+    if (request.method === "HEAD") {
+      await appResponse.body?.cancel();
+    }
+    return applyStaticAssetHeaders(
+      new Response(body, { status: appResponse.status, headers: appResponse.headers }),
+      "/app/",
+      request.method,
+    );
+  }
+
   const assetResponse = await env.ASSETS.fetch(request);
   if (request.method === "HEAD") {
     await assetResponse.body?.cancel();

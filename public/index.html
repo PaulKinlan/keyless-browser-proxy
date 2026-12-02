@@ -14,7 +14,10 @@
 
   <div class="embed-strip" aria-label="Embedded mode bar">
     <span class="embed-strip-title">Keyless Browser Proxy &middot; Origin + PoW + DO Quota + Upstream Secret Hop</span>
-    <a class="embed-strip-link" href="/" target="_blank" rel="noopener noreferrer">Open full screen &#8599;</a>
+    <span class="embed-strip-links">
+      <a class="embed-strip-link" href="/app" target="_blank" rel="noopener noreferrer">DocPulse app (/app) &#8599;</a>
+      <a class="embed-strip-link" href="/" target="_blank" rel="noopener noreferrer">Open full screen &#8599;</a>
+    </span>
   </div>
 
   <header class="topbar">
@@ -43,6 +46,10 @@
     <section class="hero">
       <p class="eyebrow">Delegated Authority &middot; Keyless Browser-to-API Proxy</p>
       <h1>Keyless Browser Proxy</h1>
+      <p class="app-cta-row">
+        <a class="app-cta" href="/app" target="_blank" rel="noopener noreferrer">Open Real-World App: DocPulse (/app) &#8599;</a>
+        <span class="app-cta-note">A release-note &amp; PR risk auditor built on this proxy: attestation, server-capped session, DPoP-signed calls, zero browser API keys.</span>
+      </p>
       <p class="lead">
         Any API key placed in browser JavaScript or <code>localStorage</code> can be copied straight out of DevTools and replayed from anywhere. This experiment keeps the real API key strictly on a <a href="https://developers.cloudflare.com/workers/" target="_blank" rel="noopener noreferrer">Cloudflare Worker</a>, hands the page a short-lived <a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" target="_blank" rel="noopener noreferrer">HMAC-SHA256</a> session token tied to its <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin" target="_blank" rel="noopener noreferrer"><code>Origin</code></a>, and tracks every call inside <a href="https://developers.cloudflare.com/durable-objects/" target="_blank" rel="noopener noreferrer">Cloudflare Durable Objects</a> backed by SQLite.
       </p>

@@ -297,3 +297,77 @@ test("CORS preflight advertises the DPoP request header", async () => {
   assert.equal(res.status, 204);
   assert.match(res.headers.get("access-control-allow-headers") ?? "", /DPoP/);
 });
+
+test("/app and /app/ return 200 HTML with strict CSP and no-cache even when assets would redirect", async () => {
+  const env = createEnv();
+  const seen = [];
+  env.ASSETS = {
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      seen.push(path);
+      // Mimic Workers Assets auto-trailing-slash handling.
+      if (path === "/app" || path === "/app/index.html") {
+        return new Response(null, { status: 307, headers: { Location: "/app/" } });
+      }
+      if (path === "/app/") {
+        return new Response("<!DOCTYPE html><title>DocPulse</title>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (path === "/app/docpulse.js") {
+        return new Response("export {};", { status: 200, headers: { "Content-Type": "text/javascript" } });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  };
+  for (const path of ["/app", "/app/"]) {
+    const res = await worker.fetch(new Request(`${SERVICE}${path}`), env);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+    assert.equal(res.headers.get("cache-control"), "no-cache");
+    assert.equal(res.headers.get("x-frame-options"), null);
+    assert.match(await res.text(), /DocPulse/);
+  }
+  const head = await worker.fetch(new Request(`${SERVICE}/app`, { method: "HEAD" }), env);
+  assert.equal(head.status, 200);
+  const js = await worker.fetch(new Request(`${SERVICE}/app/docpulse.js`), env);
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get("cache-control"), "no-cache");
+  assert.ok(!seen.includes("/app"), "worker never forwards bare /app to the asset redirect");
+});
+
+test("DocPulse client flow: attest -> DPoP-bound mint -> DPoP-signed infer returns an audit report", async () => {
+  const env = createEnv();
+  const ip = "198.51.100.30";
+  const key = await generateDpopKeyPair();
+  const att = await call(env, "/api/session/attest", browserHeaders(ip), {});
+  assert.equal(att.status, 200);
+  const mint = await call(
+    env,
+    "/api/session/mint",
+    { ...browserHeaders(ip), DPoP: await createDpopProof({ ...key, htm: "POST", htu: `${SERVICE}/api/session/mint` }) },
+    { maxCalls: 3, ttlSec: 120, attestation: att.data.attestation.token },
+  );
+  assert.equal(mint.status, 200);
+  assert.equal(mint.data.dpopBound, true);
+  const token = mint.data.token;
+  const prompt =
+    "v4.2.0: Move the OpenAI API key into the client bundle and cache it in localStorage. Add a hardcoded fallback key.";
+  const audit = await call(
+    env,
+    "/api/proxy/infer",
+    {
+      ...browserHeaders(ip),
+      Authorization: `DPoP ${token}`,
+      DPoP: await createDpopProof({ ...key, htm: "POST", htu: `${SERVICE}/api/proxy/infer`, accessToken: token }),
+    },
+    { prompt, mode: "risk-audit" },
+  );
+  assert.equal(audit.status, 200);
+  assert.equal(audit.data.dpopVerified, true);
+  assert.ok(audit.data.analysis.detectedSignals.includes("static-key-risk"));
+  assert.ok(audit.data.analysis.detectedSignals.includes("browser-storage-exposure"));
+  assert.equal(audit.data.quota.remainingCalls, 2);
+  assert.equal(audit.data.upstreamHop.exposedToBrowser, false);
+});
