@@ -41,26 +41,26 @@
 
   <main id="content" tabindex="-1" class="container main-shell">
     <section class="hero">
-      <p class="eyebrow">Edge Capability Architecture &middot; WebCrypto + SQLite Durable Objects</p>
+      <p class="eyebrow">Delegated Authority &middot; Keyless Browser-to-API Proxy</p>
       <h1>Keyless Browser Proxy</h1>
       <p class="lead">
-        Browser applications cannot hold static upstream API credentials without exposing them in client bundles and network logs. This prototype keeps upstream secrets exclusively on the Worker side, gating minting with a global SQLite <code>MintRateLimiter</code> Durable Object + optional SHA-256 Proof-of-Work challenge, and enforcing per-session HMAC-SHA256 tokens in a TTL-cleaned <code>QuotaLedger</code> Durable Object.
+        Any API key placed in browser JavaScript or <code>localStorage</code> can be copied straight out of DevTools and replayed from anywhere. This experiment keeps the real API key strictly on a <a href="https://developers.cloudflare.com/workers/" target="_blank" rel="noopener noreferrer">Cloudflare Worker</a>, hands the page a short-lived <a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" target="_blank" rel="noopener noreferrer">HMAC-SHA256</a> session token tied to its <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin" target="_blank" rel="noopener noreferrer"><code>Origin</code></a>, and tracks every call inside <a href="https://developers.cloudflare.com/durable-objects/" target="_blank" rel="noopener noreferrer">Cloudflare Durable Objects</a> backed by SQLite.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Hypothesis and observable signals">
+    <section class="why-callout" aria-label="Why this matters, what it opens up, and how the tests work">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Hypothesis</span>
-          <p>Origin-verified short-TTL HMAC-SHA256 tokens paired with a global mint rate limiter, optional SHA-256 PoW gate, and Worker-only upstream secret injection allow public web apps to invoke metered capabilities without shipping static secrets to browsers.</p>
+          <span class="why-label">Why this matters</span>
+          <p>Static web apps and browser demos usually force a bad trade-off: ship a shared API key in client code where anyone can steal it, or make every visitor paste their own secret. Neither option works safely for public tools calling metered APIs.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">Confirm vs. Falsify</span>
-          <p><strong>Confirm:</strong> same-origin calls commit quota in SQLite and inject <code>X-Upstream-Secret</code> server-side (<code>200</code>), while missing/mismatched origins (<code>403</code>), tampered tokens (<code>401</code>), exhausted quotas (<code>429</code>), and direct upstream calls (<code>403</code>) fail closed. <strong>Falsify:</strong> CLI scripts can spoof <code>Origin</code> headers unless bounded by global <code>MintRateLimiter</code> caps (<code>429 mint_rate_limited</code>) and PoW/passkey gates.</p>
+          <span class="why-label">What this opens up</span>
+          <p>Static sites, interactive docs, and client-only demos can call paid or rate-limited APIs safely with zero secrets in the browser. A global <code>MintRateLimiter</code>, an optional SHA-256 Proof-of-Work check, and per-session SQLite call caps bound anonymous traffic without requiring user logins.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What to try first</span>
-          <p>Run <strong>Try 1</strong> to mint a token and inspect the server-injected upstream secret hop, <strong>Try 2</strong> to exhaust SQLite quota (<code>429</code>), <strong>Try 3</strong> for <code>403</code>/<code>401</code> rejection checks, and <strong>Try 4</strong> to test the PoW gate and direct-upstream block.</p>
+          <span class="why-label">How the tests work</span>
+          <p>Click the four quick checks below to mint a 3-call session token, watch the server attach <code>X-Upstream-Secret</code> on the private backend hop, hit the hard <code>429</code> call cap, trigger <code>403</code>/<code>401</code> rejections for wrong origins and tampered signatures, and test direct upstream blocking plus the global mint limit.</p>
         </div>
       </div>
     </section>
@@ -76,43 +76,44 @@
     <section aria-labelledby="try-heading" class="section-block">
       <div class="section-header-row">
         <h2 id="try-heading">4 Things To Try</h2>
-        <span id="run-status" class="status-badge" role="status" aria-live="polite">Ready &mdash; run an interactive check or configure a session below.</span>
+        <span id="run-status" class="status-badge" role="status" aria-live="polite">Ready &mdash; run one of the 4 guided tests below or mint a custom session.</span>
       </div>
+      <p class="section-subtitle">Each button sends live HTTP requests to this Worker so you can verify how short-lived tokens, SQLite quotas, and server-only secrets behave under normal use and abuse.</p>
       <div class="try-grid">
         <article class="try-card">
-          <h3>1. Mint 3-Call Session &amp; Run Proxy</h3>
+          <h3>1. Mint a 3-Call Token &amp; Call the Proxy</h3>
           <p>
-            Mints a 3-call, 120s TTL token bound to this page's <code>Origin</code>, executes <code>/api/proxy/infer</code>, and shows the server-injected <code>X-Upstream-Secret</code> hop trace.
+            Requests a temporary 3-call token locked to this site's origin, sends one analysis call through <code>/api/proxy/infer</code>, and shows the server attaching <code>X-Upstream-Secret</code> behind the scenes.
           </p>
           <button type="button" id="btn-try-mint-infer" class="btn btn-primary">
-            Mint 3-Call Token &amp; Run Call
+            Mint 3-Call Token &amp; Call API
           </button>
         </article>
         <article class="try-card">
-          <h3>2. Exhaust Quota to Trigger HTTP 429</h3>
+          <h3>2. Spend All Calls Until Blocked (429)</h3>
           <p>
-            Consumes all remaining calls in the active session and fires one extra request to trigger atomic SQLite <code>429 quota_exceeded</code>.
+            Uses up every remaining call on your current token, then sends one extra call to verify the SQLite counter blocks overrun traffic with <code>429 quota_exceeded</code>.
           </p>
           <button type="button" id="btn-try-exhaust" class="btn btn-secondary">
-            Exhaust Quota &amp; Trigger 429
+            Use Remaining Calls &amp; Hit Quota Cap
           </button>
         </article>
         <article class="try-card">
-          <h3>3. Origin Mismatch (403) &amp; Tamper (401)</h3>
+          <h3>3. Test Wrong Origin (403) &amp; Altered Token (401)</h3>
           <p>
-            Submits a token bound to <code>https://evil.example</code> (<code>403 origin_denied</code>), then flips 1 signature byte on an active token (<code>401 invalid_signature</code> verified before payload parse).
+            Tries to mint a token for an untrusted site (<code>https://evil.example</code> &rarr; <code>403</code>), then alters one byte of a valid token's signature to confirm the server rejects it before reading claims (<code>401</code>).
           </p>
           <button type="button" id="btn-try-attacks" class="btn btn-danger-outline">
-            Run 403 &amp; 401 Rejection Checks
+            Test Wrong Origin &amp; Tampered Signature
           </button>
         </article>
         <article class="try-card">
-          <h3>4. Global Mint Limit &amp; Direct Upstream Block</h3>
+          <h3>4. Bypass Proxy (403) &amp; Hit Mint Rate Limit (429)</h3>
           <p>
-            Calls <code>/api/_upstream/infer</code> directly without the Worker secret (<code>403 upstream_secret_required</code>) and probes the global <code>MintRateLimiter</code> DO window (<code>429 mint_rate_limited</code>).
+            Calls the protected backend endpoint directly without the server-only secret (<code>403</code>), then probes the global per-minute session-creation limit (<code>429 mint_rate_limited</code>).
           </p>
           <button type="button" id="btn-try-falsify" class="btn btn-secondary">
-            Probe Upstream (403) &amp; Mint Cap (429)
+            Test Direct Backend Block &amp; Mint Limit
           </button>
         </article>
       </div>
@@ -140,11 +141,12 @@
             </p>
           </div>
         </div>
+        <p class="panel-subtitle">Configure a short-lived token budget, toggle the optional Proof-of-Work anti-bot check, and send normal or adversarial requests.</p>
 
         <div class="policy-strip">
           <label class="pow-toggle-label" for="toggle-pow-gate">
             <input type="checkbox" id="toggle-pow-gate">
-            <span>Require 14-bit SHA-256 PoW challenge on <code>/api/session/mint</code></span>
+            <span>Require 14-bit SHA-256 Proof-of-Work puzzle before minting a token</span>
           </label>
           <span class="mono-meta" id="val-mint-budget">Mint window: &mdash;</span>
         </div>
@@ -156,24 +158,24 @@
               <input id="input-max-calls" name="maxCalls" type="number" min="1" max="25" value="3" required>
             </div>
             <div class="field">
-              <label for="input-ttl-sec">Token TTL (seconds)</label>
+              <label for="input-ttl-sec">Token Lifetime (seconds)</label>
               <input id="input-ttl-sec" name="ttlSec" type="number" min="5" max="600" value="120" required>
             </div>
           </div>
           <div class="button-row">
             <button type="submit" id="btn-mint-custom" class="btn btn-primary">Mint Session Token</button>
-            <button type="button" id="btn-refresh-ledger" class="btn btn-secondary" disabled>Refresh DO Ledger</button>
+            <button type="button" id="btn-refresh-ledger" class="btn btn-secondary" disabled>Reload SQLite Ledger</button>
           </div>
         </form>
 
         <div class="token-status-box" aria-live="polite">
           <div class="kv-grid">
             <div>
-              <span class="kv-label">Session ID (DO key)</span>
+              <span class="kv-label">Session ID (ledger key)</span>
               <code id="val-session-id" class="kv-value">&mdash;</code>
             </div>
             <div>
-              <span class="kv-label">Bound Origin (<code>org</code>)</span>
+              <span class="kv-label">Locked Site Origin (<code>org</code>)</span>
               <code id="val-bound-origin" class="kv-value">&mdash;</code>
             </div>
             <div>
@@ -181,7 +183,7 @@
               <code id="val-token-id" class="kv-value">&mdash;</code>
             </div>
             <div>
-              <span class="kv-label">TTL Remaining</span>
+              <span class="kv-label">Time Remaining</span>
               <code id="val-ttl-remaining" class="kv-value">&mdash;</code>
             </div>
           </div>
@@ -196,23 +198,23 @@
 
         <form id="infer-form" class="control-form">
           <div class="field">
-            <label for="select-mode">Downstream Analysis Mode</label>
+            <label for="select-mode">Sample Backend Task</label>
             <select id="select-mode" name="mode">
-              <option value="risk-audit">risk-audit &mdash; Detect static-key &amp; storage risks</option>
+              <option value="risk-audit">risk-audit &mdash; Flag static-key &amp; browser storage risks</option>
               <option value="edge-architecture">edge-architecture &mdash; Evaluate proxy boundary</option>
-              <option value="token-summary">token-summary &mdash; Capability payload digest</option>
+              <option value="token-summary">token-summary &mdash; Summarize token claims &amp; digest</option>
             </select>
           </div>
           <div class="field">
-            <label for="input-prompt">Inference Prompt Payload</label>
+            <label for="input-prompt">Request Text</label>
             <textarea id="input-prompt" name="prompt" rows="3" required>Evaluate shipping an OpenAI API key in browser localStorage versus minting a 120s origin-bound HMAC token backed by a Durable Object quota ledger.</textarea>
           </div>
           <div class="button-row wrap">
-            <button type="submit" id="btn-run-infer" class="btn btn-primary" disabled>Send Proxy Infer (200)</button>
-            <button type="button" id="btn-sim-tamper" class="btn btn-secondary" disabled>Tamper 1 Signature Byte (401)</button>
-            <button type="button" id="btn-sim-origin" class="btn btn-secondary">Mint Mismatched Origin (403)</button>
-            <button type="button" id="btn-sim-unauth" class="btn btn-secondary">Send Unauthenticated (401)</button>
-            <button type="button" id="btn-sim-upstream-direct" class="btn btn-secondary">Call Upstream Direct (403)</button>
+            <button type="submit" id="btn-run-infer" class="btn btn-primary" disabled>Send Authorized Proxy Call</button>
+            <button type="button" id="btn-sim-tamper" class="btn btn-secondary" disabled>Alter 1 Signature Byte (Expect 401)</button>
+            <button type="button" id="btn-sim-origin" class="btn btn-secondary">Request Untrusted Origin (Expect 403)</button>
+            <button type="button" id="btn-sim-unauth" class="btn btn-secondary">Call Without Token (Expect 401)</button>
+            <button type="button" id="btn-sim-upstream-direct" class="btn btn-secondary">Call Protected Backend Directly (Expect 403)</button>
           </div>
         </form>
       </div>
@@ -222,6 +224,7 @@
           <h3>Live <code>QuotaLedger</code> State &amp; Output</h3>
           <span id="last-http-pill" class="http-pill http-idle">No calls yet</span>
         </div>
+        <p class="panel-subtitle">Shows the response from the protected backend hop alongside every allow or deny decision saved in this session's SQLite ledger.</p>
 
         <div class="output-card" id="downstream-output">
           <p class="muted-placeholder">
@@ -257,6 +260,7 @@
 
     <section aria-labelledby="wire-heading" class="section-block">
       <h2 id="wire-heading">Wire &amp; Token Inspector</h2>
+      <p class="section-subtitle">Inspect the raw HTTP headers, the decoded token claims, and the exact SQLite queries running on the edge server.</p>
       <div class="accordion-stack">
         <details name="wire" open class="wire-details">
           <summary>Live HTTP Request &amp; Response Wire Log</summary>
@@ -341,13 +345,13 @@ RETURNING window_start, mint_count, window_sec, max_mints, pow_required;</code><
           <div class="arch-zone-label">Request Pipeline &middot; Upstream secret never crosses into browser JS</div>
           <div class="arch-flow">
             <section class="arch-node arch-node-client" aria-label="Browser client">
-              <span class="arch-node-tag">1. Browser Client</span>
-              <h3 class="arch-node-title">Keyless Web Origin</h3>
+              <span class="arch-node-tag">1. Browser Page</span>
+              <h3 class="arch-node-title">Keyless Web App</h3>
               <code class="arch-code-pill">Authorization: Bearer &lt;KBP+JWT&gt;</code>
               <ul class="arch-bullets">
-                <li>Holds <code>0</code> upstream API keys in JS or Web Storage</li>
-                <li>Browser attaches forbidden <code>Origin</code> header on <code>POST</code></li>
-                <li>Solves optional 14-bit SHA-256 PoW via <code>SubtleCrypto.digest()</code></li>
+                <li>Stores <code>0</code> upstream API keys in JS or Web Storage</li>
+                <li>Browser sends tamper-proof <code>Origin</code> header on <code>POST</code></li>
+                <li>Solves optional 14-bit SHA-256 Proof-of-Work via <code>SubtleCrypto.digest()</code></li>
               </ul>
             </section>
 
@@ -359,15 +363,15 @@ RETURNING window_start, mint_count, window_sec, max_mints, pow_required;</code><
             </div>
 
             <section class="arch-node arch-node-broker" aria-label="Edge Worker and Durable Objects">
-              <span class="arch-node-tag">2. Edge Worker + SQLite DOs</span>
+              <span class="arch-node-tag">2. Edge Proxy + SQLite Ledgers</span>
               <h3 class="arch-node-title">MintRateLimiter &amp; QuotaLedger <code class="arch-inline-file">src/worker.ts</code></h3>
               <ol class="arch-steps">
-                <li><code>resolveRequestOrigin()</code> fails closed if <code>Origin</code>/<code>Referer</code> absent</li>
-                <li><code>MintRateLimiter</code> enforces 6 mints/60s cap + single-use PoW in SQLite</li>
-                <li><code>QuotaLedger</code> verifies HMAC-SHA256 <em>before</em> JSON parse using DO-only secret</li>
-                <li>Atomic <code>UPDATE session_state ... WHERE used_calls &lt; max_calls</code> + <code>alarm()</code> TTL purge</li>
+                <li><code>resolveRequestOrigin()</code> rejects requests with no <code>Origin</code> or <code>Referer</code></li>
+                <li><code>MintRateLimiter</code> caps session creation (6/60s) and checks optional Proof-of-Work</li>
+                <li><code>QuotaLedger</code> verifies the HMAC-SHA256 signature <em>before</em> parsing token JSON</li>
+                <li>SQLite atomically increments <code>used_calls</code> and schedules <code>alarm()</code> cleanup</li>
               </ol>
-              <p class="arch-footnote">Expired sessions and redeemed PoW challenges are deleted automatically by Durable Object <code>alarm()</code>.</p>
+              <p class="arch-footnote">Expired sessions and redeemed Proof-of-Work challenges are deleted automatically by Durable Object <code>alarm()</code>.</p>
             </section>
 
             <div class="arch-connector" aria-hidden="true">
@@ -504,6 +508,22 @@ const upstreamResult = await executeProtectedUpstreamInference(upstreamReq, getU
         </div>
       </div>
     </section>
+
+    <details class="glossary-panel">
+      <summary>Key terms &amp; further reading</summary>
+      <dl class="glossary-list">
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin" target="_blank" rel="noopener noreferrer">HTTP <code>Origin</code> header</a></dt>
+        <dd>A browser-managed request header naming the scheme, host, and port of the page making a request; client JavaScript cannot forge or override it inside <code>fetch()</code>.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign" target="_blank" rel="noopener noreferrer">HMAC-SHA256 (<code>SubtleCrypto</code>)</a></dt>
+        <dd>A keyed hash check that lets the server verify a token's bytes have not been modified before parsing any JSON claims inside it.</dd>
+        <dt><a href="https://developers.cloudflare.com/durable-objects/" target="_blank" rel="noopener noreferrer">Cloudflare Durable Objects</a></dt>
+        <dd>Single-threaded stateful edge instances with local SQLite storage, used here so concurrent requests cannot race past a session's call limit.</dd>
+        <dt><a href="https://developers.cloudflare.com/durable-objects/api/alarms/" target="_blank" rel="noopener noreferrer">Durable Object <code>alarm()</code></a></dt>
+        <dd>A scheduled wake-up callback that deletes expired session keys and redeemed Proof-of-Work challenges automatically after their lifetime ends.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest" target="_blank" rel="noopener noreferrer">SHA-256 Proof-of-Work</a></dt>
+        <dd>A short client-side hash puzzle solved via <code>SubtleCrypto.digest()</code> that slows automated scripts trying to mint tokens in bulk without adding a third-party CAPTCHA.</dd>
+      </dl>
+    </details>
   </main>
 
   <footer class="site-footer">
