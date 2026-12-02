@@ -53,7 +53,32 @@ export type TokenErrorCode =
   | "malformed_token"
   | "invalid_signature"
   | "token_expired"
+  | "token_not_yet_valid"
   | "origin_denied";
+
+export interface PowVerificationResult {
+  ok: boolean;
+  leadingZeroBits: number;
+  digestHex: string;
+}
+
+export interface PowSolution {
+  solution: string;
+  attempts: number;
+  leadingZeroBits: number;
+  digestHex: string;
+}
+
+export interface UpstreamHopProof {
+  boundary: "worker-to-upstream";
+  endpoint: string;
+  injectedHeader: "X-Upstream-Secret";
+  secretSha256Prefix: string;
+  upstreamVerified: true;
+  exposedToBrowser: false;
+}
+
+export const DEFAULT_POW_DIFFICULTY_BITS = 14;
 
 export type TokenVerifyResult =
   | { ok: true; payload: SessionTokenPayload }
@@ -307,7 +332,8 @@ export async function mintSessionToken(params: MintTokenParams): Promise<MintedS
 
 /**
  * Verifies token structure, HMAC-SHA256 signature, expiration, and bound origin.
- * Signature verification runs before claim validation so forged claims never trigger misleading errors.
+ * HMAC verification executes over the raw signing input BEFORE header/payload JSON parsing
+ * so forged or corrupted payloads always return `invalid_signature`.
  */
 export async function verifySessionToken(params: VerifyTokenParams): Promise<TokenVerifyResult> {
   const { token, expectedOrigin, hmacSecret, nowSec } = params;
@@ -330,23 +356,6 @@ export async function verifySessionToken(params: VerifyTokenParams): Promise<Tok
   }
 
   const [headerB64, payloadB64, signatureB64] = parts;
-  const header = base64UrlDecodeJson<unknown>(headerB64);
-  if (!isValidHeader(header)) {
-    return {
-      ok: false,
-      code: "malformed_token",
-      reason: "Token header is invalid or uses unsupported alg/typ",
-    };
-  }
-
-  const payload = base64UrlDecodeJson<unknown>(payloadB64);
-  if (!isValidPayload(payload)) {
-    return {
-      ok: false,
-      code: "malformed_token",
-      reason: "Token payload claims are missing or invalid",
-    };
-  }
 
   const sigBytes = base64UrlDecodeBytes(signatureB64);
   if (!sigBytes || sigBytes.byteLength !== 32) {
@@ -354,7 +363,6 @@ export async function verifySessionToken(params: VerifyTokenParams): Promise<Tok
       ok: false,
       code: "invalid_signature",
       reason: "HMAC-SHA256 signature length or encoding is invalid",
-      payload,
     };
   }
 
@@ -367,7 +375,24 @@ export async function verifySessionToken(params: VerifyTokenParams): Promise<Tok
       ok: false,
       code: "invalid_signature",
       reason: "HMAC-SHA256 signature verification failed",
-      payload,
+    };
+  }
+
+  const header = base64UrlDecodeJson<unknown>(headerB64);
+  if (!isValidHeader(header)) {
+    return {
+      ok: false,
+      code: "malformed_token",
+      reason: "Signed token header is invalid or uses unsupported alg/typ",
+    };
+  }
+
+  const payload = base64UrlDecodeJson<unknown>(payloadB64);
+  if (!isValidPayload(payload)) {
+    return {
+      ok: false,
+      code: "malformed_token",
+      reason: "Signed token payload claims are missing or invalid",
     };
   }
 
@@ -384,7 +409,7 @@ export async function verifySessionToken(params: VerifyTokenParams): Promise<Tok
   if (payload.iat > now + 30) {
     return {
       ok: false,
-      code: "token_expired",
+      code: "token_not_yet_valid",
       reason: `Token issued-at (${payload.iat}) exceeds clock skew tolerance at ${now}`,
       payload,
     };
@@ -400,6 +425,175 @@ export async function verifySessionToken(params: VerifyTokenParams): Promise<Tok
   }
 
   return { ok: true, payload };
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function countLeadingZeroBits(bytes: Uint8Array): number {
+  let bits = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte === 0) {
+      bits += 8;
+      continue;
+    }
+    for (let mask = 0x80; mask > 0; mask >>= 1) {
+      if ((byte & mask) === 0) {
+        bits += 1;
+      } else {
+        return bits;
+      }
+    }
+  }
+  return bits;
+}
+
+/**
+ * Verifies a SHA-256 Hashcash proof-of-work solution (`SHA-256("${nonce}:${solution}")`).
+ */
+export async function verifyPowSolution(
+  nonce: string,
+  solution: string,
+  difficultyBits: number = DEFAULT_POW_DIFFICULTY_BITS,
+): Promise<PowVerificationResult> {
+  if (
+    typeof nonce !== "string" ||
+    nonce.length < 8 ||
+    typeof solution !== "string" ||
+    solution.length === 0 ||
+    solution.length > 128
+  ) {
+    return { ok: false, leadingZeroBits: 0, digestHex: "" };
+  }
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", encoder.encode(`${nonce}:${solution}`)),
+  );
+  const leadingZeroBits = countLeadingZeroBits(digest);
+  return {
+    ok: leadingZeroBits >= difficultyBits,
+    leadingZeroBits,
+    digestHex: bytesToHex(digest),
+  };
+}
+
+/**
+ * Deterministic solver used in tests and reference clients for SHA-256 proof-of-work challenges.
+ */
+export async function solvePowChallenge(
+  nonce: string,
+  difficultyBits: number = DEFAULT_POW_DIFFICULTY_BITS,
+  maxIterations = 500_000,
+): Promise<PowSolution> {
+  for (let i = 0; i < maxIterations; i++) {
+    const solution = i.toString(36);
+    const check = await verifyPowSolution(nonce, solution, difficultyBits);
+    if (check.ok) {
+      return {
+        solution,
+        attempts: i + 1,
+        leadingZeroBits: check.leadingZeroBits,
+        digestHex: check.digestHex,
+      };
+    }
+  }
+  throw new Error(`Failed to solve ${difficultyBits}-bit PoW within ${maxIterations} iterations`);
+}
+
+export async function sha256HexPrefix(input: string, length = 12): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(input)));
+  return bytesToHex(digest).slice(0, length);
+}
+
+/**
+ * Constant-time comparison of an upstream secret header using WebCrypto HMAC verification.
+ */
+export async function verifyUpstreamSecret(
+  provided: string | null,
+  expected: string,
+): Promise<{ ok: boolean; secretSha256Prefix: string }> {
+  const secretSha256Prefix = await sha256HexPrefix(expected, 12);
+  if (typeof provided !== "string" || provided.length === 0) {
+    return { ok: false, secretSha256Prefix };
+  }
+  const compareKeyBytes = encoder.encode("keyless-browser-proxy:upstream-secret-compare:v1");
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    compareKeyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  const expectedMac = new Uint8Array(
+    await crypto.subtle.sign("HMAC", hmacKey, encoder.encode(expected)),
+  );
+  const ok = await crypto.subtle.verify("HMAC", hmacKey, expectedMac, encoder.encode(provided));
+  return { ok, secretSha256Prefix };
+}
+
+/**
+ * Protected internal upstream handler that requires the Worker-only `X-Upstream-Secret` header.
+ * Proves upstream authentication occurs strictly on the Worker-to-upstream hop and never in the browser.
+ */
+export async function executeProtectedUpstreamInference(
+  upstreamRequest: Request,
+  expectedSecret: string,
+): Promise<
+  | { ok: true; status: 200; analysis: SyntheticAnalysis; upstreamHop: UpstreamHopProof }
+  | { ok: false; status: 403 | 400; error: string; reason: string }
+> {
+  const providedSecret = upstreamRequest.headers.get("X-Upstream-Secret");
+  if (!providedSecret) {
+    return {
+      ok: false,
+      status: 403,
+      error: "upstream_secret_required",
+      reason:
+        "Upstream rejected request: missing Worker-injected X-Upstream-Secret header. Direct browser calls cannot access this boundary.",
+    };
+  }
+
+  const secretCheck = await verifyUpstreamSecret(providedSecret, expectedSecret);
+  if (!secretCheck.ok) {
+    return {
+      ok: false,
+      status: 403,
+      error: "upstream_secret_invalid",
+      reason: "Upstream rejected request: X-Upstream-Secret did not match the server-held credential.",
+    };
+  }
+
+  let body: { prompt?: unknown; mode?: unknown };
+  try {
+    body = (await upstreamRequest.json()) as { prompt?: unknown; mode?: unknown };
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      error: "invalid_upstream_payload",
+      reason: "Upstream payload must be valid JSON",
+    };
+  }
+
+  const prompt = typeof body.prompt === "string" ? body.prompt : "";
+  const mode: AnalysisMode =
+    body.mode === "edge-architecture" || body.mode === "token-summary" ? body.mode : "risk-audit";
+  const analysis = generateSyntheticAnalysis(prompt, mode);
+
+  return {
+    ok: true,
+    status: 200,
+    analysis,
+    upstreamHop: {
+      boundary: "worker-to-upstream",
+      endpoint: new URL(upstreamRequest.url).pathname,
+      injectedHeader: "X-Upstream-Secret",
+      secretSha256Prefix: secretCheck.secretSha256Prefix,
+      upstreamVerified: true,
+      exposedToBrowser: false,
+    },
+  };
 }
 
 function fnv1aHex(input: string): string {

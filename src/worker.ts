@@ -1,196 +1,87 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  MintRateLimiterStore,
+  QuotaLedgerStore,
+  type AuditEntry,
+  type AuthorizeConsumeResult,
+  type ConsumeMintSlotResult,
+  type DurableStorageAdapter,
+  type LedgerResult,
+  type MintRateLimitStatus,
+  type MintSessionResult,
+  type PowChallengeRecord,
+  type QuotaSummary,
+  type SqlRowValue,
+} from "./durable-stores.ts";
 import { applyStaticAssetHeaders, resolveRequestOrigin } from "./headers.ts";
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  DEFAULT_POW_DIFFICULTY_BITS,
+  executeProtectedUpstreamInference,
   generateEphemeralSecret,
-  generateSyntheticAnalysis,
   isOriginAllowed,
   isValidSessionId,
-  mintSessionToken,
   normalizeCanonicalOrigin,
   parseUnverifiedTokenPayload,
-  verifySessionToken,
+  sha256HexPrefix,
   type AnalysisMode,
-  type SessionTokenHeader,
-  type SessionTokenPayload,
-  type SyntheticAnalysis,
 } from "./token-policy.ts";
 
-export interface AuditEntry {
-  seq: number;
-  ts: number;
-  eventType: string;
-  statusCode: number;
-  code: string;
-  origin: string;
-  tokenId: string | null;
-  detail: string;
-}
-
-export interface QuotaSummary {
-  usedCalls: number;
-  maxCalls: number;
-  remainingCalls: number;
-}
-
-export interface MintSessionResult {
-  sessionId: string;
-  token: string;
-  header: SessionTokenHeader;
-  payload: SessionTokenPayload;
-  maxCalls: number;
-  usedCalls: number;
-  remainingCalls: number;
-  ttlSec: number;
-  originMismatchDemo: boolean;
-  auditLog: AuditEntry[];
-}
-
-export type AuthorizeConsumeResult =
-  | {
-      ok: true;
-      status: 200;
-      sessionId: string;
-      tokenId: string;
-      origin: string;
-      quota: QuotaSummary;
-      tokenClaims: SessionTokenPayload;
-      analysis: SyntheticAnalysis;
-      auditLog: AuditEntry[];
-    }
-  | {
-      ok: false;
-      status: 401 | 403 | 429;
-      error: string;
-      reason: string;
-      quota?: QuotaSummary;
-      auditLog?: AuditEntry[];
-    };
-
-export type LedgerResult =
-  | { found: false }
-  | {
-      found: true;
-      sessionId: string;
-      allowedOrigin: string;
-      maxCalls: number;
-      usedCalls: number;
-      remainingCalls: number;
-      ttlSec: number;
-      createdAt: number;
-      expiresAt: number;
-      auditLog: AuditEntry[];
-    };
-
-type SessionRow = {
-  session_id: string;
-  hmac_secret: string;
-  allowed_origin: string;
-  max_calls: number;
-  used_calls: number;
-  ttl_sec: number;
-  created_at: number;
-  expires_at: number;
+export type {
+  AuditEntry,
+  AuthorizeConsumeResult,
+  ConsumeMintSlotResult,
+  LedgerResult,
+  MintRateLimitStatus,
+  MintSessionResult,
+  PowChallengeRecord,
+  QuotaSummary,
 };
 
-type AuditRow = {
-  seq: number;
-  ts: number;
-  event_type: string;
-  status_code: number;
-  code: string;
-  origin: string;
-  token_id: string | null;
-  detail: string;
-};
+/**
+ * Isolate-local fallback secret used when UPSTREAM_API_SECRET is not provisioned as a Wrangler secret.
+ * Lazily generated inside request handlers (Cloudflare Workers forbids crypto.getRandomValues in global scope)
+ * and never exposed in public assets or HTTP responses.
+ */
+let runtimeUpstreamSecret: string | null = null;
+
+function getUpstreamSecret(env: Env): string {
+  const configured = (env as Env & { UPSTREAM_API_SECRET?: string }).UPSTREAM_API_SECRET;
+  if (typeof configured === "string" && configured.length >= 16) {
+    return configured;
+  }
+  if (runtimeUpstreamSecret === null) {
+    runtimeUpstreamSecret = `kbp_upstream_${generateEphemeralSecret()}`;
+  }
+  return runtimeUpstreamSecret;
+}
+
+function createStorageAdapter(ctx: DurableObjectState): DurableStorageAdapter {
+  return {
+    sqlExec<T extends Record<string, SqlRowValue> = Record<string, SqlRowValue>>(
+      query: string,
+      ...bindings: unknown[]
+    ): T[] {
+      return ctx.storage.sql.exec<T>(query, ...bindings).toArray();
+    },
+    async setAlarm(scheduledTimeMs: number): Promise<void> {
+      await ctx.storage.setAlarm(scheduledTimeMs);
+    },
+    async deleteAll(): Promise<void> {
+      await ctx.storage.deleteAll();
+    },
+  };
+}
 
 export class QuotaLedger extends DurableObject<Env> {
+  private readonly store: QuotaLedgerStore;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.store = new QuotaLedgerStore(createStorageAdapter(ctx));
     ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS session_state (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          session_id TEXT NOT NULL,
-          hmac_secret TEXT NOT NULL,
-          allowed_origin TEXT NOT NULL,
-          max_calls INTEGER NOT NULL,
-          used_calls INTEGER NOT NULL DEFAULT 0,
-          ttl_sec INTEGER NOT NULL,
-          created_at INTEGER NOT NULL,
-          expires_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_log (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          ts INTEGER NOT NULL,
-          event_type TEXT NOT NULL,
-          status_code INTEGER NOT NULL,
-          code TEXT NOT NULL,
-          origin TEXT NOT NULL,
-          token_id TEXT,
-          detail TEXT NOT NULL
-        );
-      `);
+      this.store.ensureSchema();
     });
-  }
-
-  private appendAudit(
-    eventType: string,
-    statusCode: number,
-    code: string,
-    origin: string,
-    tokenId: string | null,
-    detail: string,
-  ): void {
-    const ts = Math.floor(Date.now() / 1000);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO audit_log (ts, event_type, status_code, code, origin, token_id, detail)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ts,
-      eventType,
-      statusCode,
-      code,
-      origin,
-      tokenId,
-      detail,
-    );
-    this.ctx.storage.sql.exec(
-      `DELETE FROM audit_log
-       WHERE seq NOT IN (SELECT seq FROM audit_log ORDER BY seq DESC LIMIT 50)`,
-    );
-  }
-
-  private readSessionRow(): SessionRow | null {
-    const rows = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT session_id, hmac_secret, allowed_origin, max_calls, used_calls, ttl_sec, created_at, expires_at
-         FROM session_state
-         WHERE id = 1`,
-      )
-      .toArray();
-    return rows.length > 0 ? rows[0] : null;
-  }
-
-  private readAuditRows(): AuditEntry[] {
-    const rows = this.ctx.storage.sql
-      .exec<AuditRow>(
-        `SELECT seq, ts, event_type, status_code, code, origin, token_id, detail
-         FROM audit_log
-         ORDER BY seq DESC
-         LIMIT 50`,
-      )
-      .toArray();
-
-    return rows.map((row) => ({
-      seq: row.seq,
-      ts: row.ts,
-      eventType: row.event_type,
-      statusCode: row.status_code,
-      code: row.code,
-      origin: row.origin,
-      tokenId: row.token_id,
-      detail: row.detail,
-    }));
   }
 
   async initSession(input: {
@@ -200,208 +91,61 @@ export class QuotaLedger extends DurableObject<Env> {
     maxCalls: number;
     ttlSec: number;
   }): Promise<MintSessionResult> {
-    const hmacSecret = generateEphemeralSecret();
-    const nowSec = Math.floor(Date.now() / 1000);
-    const minted = await mintSessionToken({
-      sessionId: input.sessionId,
-      origin: input.tokenOrigin,
-      maxCalls: input.maxCalls,
-      ttlSec: input.ttlSec,
-      hmacSecret,
-      nowSec,
-    });
-
-    this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO session_state (
-         id, session_id, hmac_secret, allowed_origin, max_calls, used_calls, ttl_sec, created_at, expires_at
-       ) VALUES (1, ?, ?, ?, ?, 0, ?, ?, ?)`,
-      input.sessionId,
-      hmacSecret,
-      input.tokenOrigin,
-      input.maxCalls,
-      input.ttlSec,
-      minted.payload.iat,
-      minted.payload.exp,
-    );
-
-    const mismatchDemo = input.tokenOrigin !== input.requestOrigin;
-    const detail = mismatchDemo
-      ? `Minted ${input.maxCalls}-call token bound to ${input.tokenOrigin} (mismatch demo from ${input.requestOrigin})`
-      : `Minted ${input.maxCalls}-call token (${input.ttlSec}s TTL) bound to ${input.tokenOrigin}`;
-
-    this.appendAudit("session_minted", 200, "minted", input.requestOrigin, minted.payload.jti, detail);
-
-    return {
-      sessionId: input.sessionId,
-      token: minted.token,
-      header: minted.header,
-      payload: minted.payload,
-      maxCalls: input.maxCalls,
-      usedCalls: 0,
-      remainingCalls: input.maxCalls,
-      ttlSec: input.ttlSec,
-      originMismatchDemo: mismatchDemo,
-      auditLog: this.readAuditRows(),
-    };
+    return this.store.initSession(input);
   }
 
   async authorizeAndConsume(input: {
     token: string;
     requestOrigin: string;
-    claimedOrigin: string | null;
-    prompt: string;
     mode: AnalysisMode;
     nowSec?: number;
   }): Promise<AuthorizeConsumeResult> {
-    const session = this.readSessionRow();
-    if (!session) {
-      return {
-        ok: false,
-        status: 401,
-        error: "unknown_session",
-        reason: "No active QuotaLedger session exists for the supplied token sid",
-      };
-    }
-
-    const nowSec = typeof input.nowSec === "number" ? input.nowSec : Math.floor(Date.now() / 1000);
-    const verification = await verifySessionToken({
-      token: input.token,
-      expectedOrigin: input.requestOrigin,
-      hmacSecret: session.hmac_secret,
-      nowSec,
-    });
-
-    const currentQuota: QuotaSummary = {
-      usedCalls: session.used_calls,
-      maxCalls: session.max_calls,
-      remainingCalls: Math.max(0, session.max_calls - session.used_calls),
-    };
-
-    if (!verification.ok) {
-      const status = verification.code === "origin_denied" ? 403 : 401;
-      this.appendAudit(
-        "infer_rejected",
-        status,
-        verification.code,
-        input.requestOrigin,
-        verification.payload?.jti ?? null,
-        verification.reason,
-      );
-      return {
-        ok: false,
-        status,
-        error: verification.code,
-        reason: verification.reason,
-        quota: currentQuota,
-        auditLog: this.readAuditRows(),
-      };
-    }
-
-    if (input.claimedOrigin !== null) {
-      const claimedAllowed = isOriginAllowed(input.claimedOrigin);
-      if (!claimedAllowed || input.claimedOrigin !== verification.payload.org) {
-        const reason = !claimedAllowed
-          ? `X-Claimed-Origin "${input.claimedOrigin}" is not in the server origin allowlist`
-          : `X-Claimed-Origin "${input.claimedOrigin}" does not match token bound origin "${verification.payload.org}"`;
-        this.appendAudit(
-          "infer_rejected",
-          403,
-          "origin_denied",
-          input.claimedOrigin,
-          verification.payload.jti,
-          reason,
-        );
-        return {
-          ok: false,
-          status: 403,
-          error: "origin_denied",
-          reason,
-          quota: currentQuota,
-          auditLog: this.readAuditRows(),
-        };
-      }
-    }
-
-    const updated = this.ctx.storage.sql
-      .exec<{ used_calls: number; max_calls: number }>(
-        `UPDATE session_state
-         SET used_calls = used_calls + 1
-         WHERE id = 1 AND used_calls < max_calls
-         RETURNING used_calls, max_calls`,
-      )
-      .toArray();
-
-    if (updated.length === 0) {
-      const reason = `Session quota exhausted (${session.used_calls}/${session.max_calls} calls consumed)`;
-      this.appendAudit(
-        "infer_rejected",
-        429,
-        "quota_exceeded",
-        input.requestOrigin,
-        verification.payload.jti,
-        reason,
-      );
-      return {
-        ok: false,
-        status: 429,
-        error: "quota_exceeded",
-        reason,
-        quota: {
-          usedCalls: session.used_calls,
-          maxCalls: session.max_calls,
-          remainingCalls: 0,
-        },
-        auditLog: this.readAuditRows(),
-      };
-    }
-
-    const updatedRow = updated[0];
-    const analysis = generateSyntheticAnalysis(input.prompt, input.mode);
-    const quota: QuotaSummary = {
-      usedCalls: updatedRow.used_calls,
-      maxCalls: updatedRow.max_calls,
-      remainingCalls: Math.max(0, updatedRow.max_calls - updatedRow.used_calls),
-    };
-
-    this.appendAudit(
-      "infer_accepted",
-      200,
-      "ok",
-      input.requestOrigin,
-      verification.payload.jti,
-      `Mode=${analysis.mode}; digest=${analysis.inputDigest}; calls=${quota.usedCalls}/${quota.maxCalls}`,
-    );
-
-    return {
-      ok: true,
-      status: 200,
-      sessionId: session.session_id,
-      tokenId: verification.payload.jti,
-      origin: input.requestOrigin,
-      quota,
-      tokenClaims: verification.payload,
-      analysis,
-      auditLog: this.readAuditRows(),
-    };
+    return this.store.authorizeAndConsume(input);
   }
 
   async getLedger(): Promise<LedgerResult> {
-    const session = this.readSessionRow();
-    if (!session) {
-      return { found: false };
-    }
-    return {
-      found: true,
-      sessionId: session.session_id,
-      allowedOrigin: session.allowed_origin,
-      maxCalls: session.max_calls,
-      usedCalls: session.used_calls,
-      remainingCalls: Math.max(0, session.max_calls - session.used_calls),
-      ttlSec: session.ttl_sec,
-      createdAt: session.created_at,
-      expiresAt: session.expires_at,
-      auditLog: this.readAuditRows(),
-    };
+    return this.store.getLedger();
+  }
+
+  override async alarm(): Promise<void> {
+    const result = await this.store.handleAlarm();
+    console.log(JSON.stringify({ event: "quota_ledger_alarm", ...result }));
+  }
+}
+
+export class MintRateLimiter extends DurableObject<Env> {
+  private readonly store: MintRateLimiterStore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new MintRateLimiterStore(createStorageAdapter(ctx));
+    ctx.blockConcurrencyWhile(async () => {
+      this.store.ensureSchema();
+    });
+  }
+
+  async getStatus(): Promise<MintRateLimitStatus> {
+    return this.store.getStatus();
+  }
+
+  async setPowRequired(required: boolean): Promise<MintRateLimitStatus> {
+    return this.store.setPowRequired(required);
+  }
+
+  async issueChallenge(difficultyBits?: number): Promise<PowChallengeRecord> {
+    return this.store.issueChallenge(difficultyBits ?? DEFAULT_POW_DIFFICULTY_BITS);
+  }
+
+  async consumeMintSlot(input?: {
+    pow?: { challengeId?: unknown; solution?: unknown } | null;
+    forcePowCheck?: boolean;
+  }): Promise<ConsumeMintSlotResult> {
+    return this.store.consumeMintSlot(input);
+  }
+
+  override async alarm(): Promise<void> {
+    const result = await this.store.handleAlarm();
+    console.log(JSON.stringify({ event: "mint_rate_limiter_alarm", ...result }));
   }
 }
 
@@ -409,15 +153,39 @@ function getLedgerStub(env: Env, sessionId: string): DurableObjectStub<QuotaLedg
   return env.QUOTA_LEDGER.get(env.QUOTA_LEDGER.idFromName(sessionId));
 }
 
-function applyApiHeaders(response: Response, request: Request): Response {
+function getMintLimiterStub(
+  env: Env,
+  request: Request,
+  origin: string,
+): DurableObjectStub<MintRateLimiter> {
+  const clientIp =
+    request.headers.get("CF-Connecting-IP")?.trim() ||
+    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+    "local";
+  const bucketKey = `${origin}|${clientIp}`;
+  return env.MINT_RATE_LIMITER.get(env.MINT_RATE_LIMITER.idFromName(bucketKey));
+}
+
+function applyApiHeaders(
+  response: Response,
+  request: Request,
+  extraHeaders?: Record<string, string>,
+): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Vary", "Origin");
 
   const originHeader = request.headers.get("Origin");
   if (originHeader && isOriginAllowed(originHeader.trim())) {
     headers.set("Access-Control-Allow-Origin", originHeader.trim());
+  }
+
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      headers.set(k, v);
+    }
   }
 
   return new Response(response.body, {
@@ -427,11 +195,18 @@ function applyApiHeaders(response: Response, request: Request): Response {
   });
 }
 
-function jsonResponse(data: unknown, status: number, request: Request): Response {
-  return applyApiHeaders(Response.json(data, { status }), request);
+function jsonResponse(
+  data: unknown,
+  status: number,
+  request: Request,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return applyApiHeaders(Response.json(data, { status }), request, extraHeaders);
 }
 
-async function readOptionalJsonBody(request: Request): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; reason: string }> {
+async function readOptionalJsonBody(
+  request: Request,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; reason: string }> {
   const contentLength = request.headers.get("Content-Length");
   if (contentLength !== null && Number(contentLength) > 16_384) {
     return { ok: false, reason: "Request body exceeds 16 KB limit" };
@@ -484,7 +259,7 @@ export default {
             headers: {
               "Access-Control-Allow-Origin": normalized,
               "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-              "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Claimed-Origin",
+              "Access-Control-Allow-Headers": "Content-Type, Authorization",
               "Access-Control-Max-Age": "300",
               Vary: "Origin",
             },
@@ -493,20 +268,15 @@ export default {
         return jsonResponse({ ok: false, error: "origin_denied" }, 403, request);
       }
 
-      if (pathname === "/" || pathname === "/index.html") {
-        const assetResponse = await env.ASSETS.fetch(request);
-        if (request.method === "HEAD") {
-          await assetResponse.body?.cancel();
-        }
-        return applyStaticAssetHeaders(assetResponse, pathname, request.method);
-      }
-
       if (pathname === "/api/health" && request.method === "GET") {
+        const upstreamSecretPrefix = await sha256HexPrefix(getUpstreamSecret(env), 12);
         return jsonResponse(
           {
             ok: true,
             service: "keyless-browser-proxy",
-            staticSecretsInBundle: 0,
+            upstreamSecretConfigured: true,
+            upstreamSecretSha256Prefix: upstreamSecretPrefix,
+            powDifficultyBits: DEFAULT_POW_DIFFICULTY_BITS,
             allowedOrigins: DEFAULT_ALLOWED_ORIGINS.map((entry) =>
               typeof entry === "string" ? entry : entry.source,
             ),
@@ -514,6 +284,65 @@ export default {
           200,
           request,
         );
+      }
+
+      if (pathname === "/api/session/mint-policy" && request.method === "GET") {
+        const requestOrigin = resolveRequestOrigin(request) ?? url.origin;
+        if (!isOriginAllowed(requestOrigin)) {
+          return jsonResponse(
+            { ok: false, error: "origin_denied", reason: "Origin is not allowed" },
+            403,
+            request,
+          );
+        }
+        const limiter = getMintLimiterStub(env, request, requestOrigin);
+        const rateLimit = await limiter.getStatus();
+        return jsonResponse({ ok: true, rateLimit }, 200, request);
+      }
+
+      if (pathname === "/api/session/mint-policy" && request.method === "POST") {
+        const requestOrigin = resolveRequestOrigin(request);
+        if (!isOriginAllowed(requestOrigin)) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "origin_denied",
+              reason: `Request origin "${requestOrigin ?? ""}" is not allowed`,
+            },
+            403,
+            request,
+          );
+        }
+        const parsedBody = await readOptionalJsonBody(request);
+        if (!parsedBody.ok) {
+          return jsonResponse(
+            { ok: false, error: "invalid_request", reason: parsedBody.reason },
+            400,
+            request,
+          );
+        }
+        const powRequired = parsedBody.data.powRequired === true;
+        const limiter = getMintLimiterStub(env, request, requestOrigin as string);
+        const rateLimit = await limiter.setPowRequired(powRequired);
+        return jsonResponse({ ok: true, rateLimit }, 200, request);
+      }
+
+      if (pathname === "/api/session/challenge" && request.method === "POST") {
+        const requestOrigin = resolveRequestOrigin(request);
+        if (!isOriginAllowed(requestOrigin)) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: "origin_denied",
+              reason: `Request origin "${requestOrigin ?? ""}" is not allowed to request PoW challenges`,
+            },
+            403,
+            request,
+          );
+        }
+        const limiter = getMintLimiterStub(env, request, requestOrigin as string);
+        const challenge = await limiter.issueChallenge(DEFAULT_POW_DIFFICULTY_BITS);
+        return jsonResponse({ ok: true, challenge }, 200, request);
       }
 
       if (pathname === "/api/session/mint" && request.method === "POST") {
@@ -546,7 +375,9 @@ export default {
         let tokenOrigin = requestOrigin as string;
         if (parsedBody.data.bindOrigin !== undefined && parsedBody.data.bindOrigin !== "") {
           const normalizedBind = normalizeCanonicalOrigin(
-            typeof parsedBody.data.bindOrigin === "string" ? parsedBody.data.bindOrigin.trim() : null,
+            typeof parsedBody.data.bindOrigin === "string"
+              ? parsedBody.data.bindOrigin.trim()
+              : null,
           );
           if (!normalizedBind) {
             return jsonResponse(
@@ -560,6 +391,26 @@ export default {
             );
           }
           tokenOrigin = normalizedBind;
+        }
+
+        const powPayload =
+          parsedBody.data.pow && typeof parsedBody.data.pow === "object"
+            ? (parsedBody.data.pow as { challengeId?: unknown; solution?: unknown })
+            : null;
+        const forcePowCheck = parsedBody.data.requirePow === true;
+
+        const limiter = getMintLimiterStub(env, request, requestOrigin as string);
+        const gateResult = await limiter.consumeMintSlot({
+          pow: powPayload,
+          forcePowCheck,
+        });
+
+        if (!gateResult.ok) {
+          const extraHeaders: Record<string, string> | undefined =
+            gateResult.retryAfterSec !== undefined
+              ? { "Retry-After": String(gateResult.retryAfterSec) }
+              : undefined;
+          return jsonResponse(gateResult, gateResult.status, request, extraHeaders);
         }
 
         const sessionId = crypto.randomUUID();
@@ -580,10 +431,31 @@ export default {
             tokenOrigin,
             maxCalls,
             ttlSec,
+            powVerified: gateResult.powVerified,
+            mintCount: gateResult.rateLimit.mintCount,
           }),
         );
 
-        return jsonResponse({ ok: true, ...result }, 200, request);
+        return jsonResponse(
+          {
+            ok: true,
+            ...result,
+            rateLimit: gateResult.rateLimit,
+            powVerified: gateResult.powVerified,
+            powLeadingZeroBits: gateResult.powLeadingZeroBits,
+          },
+          200,
+          request,
+        );
+      }
+
+      if (pathname === "/api/_upstream/infer" && request.method === "POST") {
+        // Direct external probe endpoint: proves upstream rejects requests lacking Worker's X-Upstream-Secret.
+        const upstreamRes = await executeProtectedUpstreamInference(
+          request,
+          getUpstreamSecret(env),
+        );
+        return jsonResponse(upstreamRes, upstreamRes.status, request);
       }
 
       if (pathname === "/api/proxy/infer" && request.method === "POST") {
@@ -651,7 +523,10 @@ export default {
 
         let prompt = "Inspect keyless browser proxy boundary and ephemeral token constraints.";
         if ("prompt" in parsedBody.data) {
-          if (typeof parsedBody.data.prompt !== "string" || parsedBody.data.prompt.trim().length === 0) {
+          if (
+            typeof parsedBody.data.prompt !== "string" ||
+            parsedBody.data.prompt.trim().length === 0
+          ) {
             return jsonResponse(
               {
                 ok: false,
@@ -666,29 +541,65 @@ export default {
         }
 
         const mode = parseAnalysisMode(parsedBody.data.mode);
-        const claimedOriginHeader = request.headers.get("X-Claimed-Origin");
-        const claimedOrigin = claimedOriginHeader !== null ? claimedOriginHeader.trim() : null;
-
         const stub = getLedgerStub(env, unverified.sid);
-        const result = await stub.authorizeAndConsume({
+        const ledgerResult = await stub.authorizeAndConsume({
           token,
           requestOrigin: requestOrigin as string,
-          claimedOrigin,
-          prompt,
           mode,
         });
+
+        if (!ledgerResult.ok) {
+          console.log(
+            JSON.stringify({
+              event: "proxy_infer",
+              sessionId: unverified.sid,
+              status: ledgerResult.status,
+              ok: false,
+              error: ledgerResult.error,
+            }),
+          );
+          return jsonResponse(ledgerResult, ledgerResult.status, request);
+        }
+
+        // Real server-side upstream hop: Worker injects X-Upstream-Secret after DO commits quota.
+        const upstreamSecret = getUpstreamSecret(env);
+        const upstreamReq = new Request("https://upstream.internal/api/_upstream/infer", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Upstream-Secret": upstreamSecret,
+            "X-Proxy-Session": ledgerResult.sessionId,
+          },
+          body: JSON.stringify({ prompt, mode }),
+        });
+        const upstreamResult = await executeProtectedUpstreamInference(
+          upstreamReq,
+          upstreamSecret,
+        );
+
+        if (!upstreamResult.ok) {
+          return jsonResponse(upstreamResult, upstreamResult.status, request);
+        }
 
         console.log(
           JSON.stringify({
             event: "proxy_infer",
             sessionId: unverified.sid,
-            status: result.status,
-            ok: result.ok,
-            error: result.ok ? null : result.error,
+            status: 200,
+            ok: true,
+            upstreamVerified: upstreamResult.upstreamHop.upstreamVerified,
           }),
         );
 
-        return jsonResponse(result, result.status, request);
+        return jsonResponse(
+          {
+            ...ledgerResult,
+            analysis: upstreamResult.analysis,
+            upstreamHop: upstreamResult.upstreamHop,
+          },
+          200,
+          request,
+        );
       }
 
       const ledgerMatch = pathname.match(/^\/api\/session\/([^/]+)\/ledger$/);
@@ -717,7 +628,11 @@ export default {
 
       if (pathname.startsWith("/api/")) {
         return jsonResponse(
-          { ok: false, error: "not_found", reason: `No API route matches ${request.method} ${pathname}` },
+          {
+            ok: false,
+            error: "not_found",
+            reason: `No API route matches ${request.method} ${pathname}`,
+          },
           404,
           request,
         );

@@ -1,5 +1,127 @@
+// @ts-check
 import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
 
+/**
+ * @typedef {Object} TokenPayload
+ * @property {string} jti
+ * @property {string} sid
+ * @property {string} org
+ * @property {number} max
+ * @property {number} iat
+ * @property {number} exp
+ */
+
+/**
+ * @typedef {Object} AuditEntry
+ * @property {number} seq
+ * @property {number} ts
+ * @property {string} eventType
+ * @property {number} statusCode
+ * @property {string} code
+ * @property {string} origin
+ * @property {string | null} tokenId
+ * @property {string} detail
+ */
+
+/**
+ * @typedef {Object} RateLimitStatus
+ * @property {number} mintCount
+ * @property {number} maxMints
+ * @property {number} remainingMints
+ * @property {number} windowSec
+ * @property {number} windowResetAt
+ * @property {boolean} powRequired
+ */
+
+/**
+ * @typedef {Object} WireEntry
+ * @property {string} timestamp
+ * @property {string} method
+ * @property {string} path
+ * @property {Record<string, string>} requestHeaders
+ * @property {unknown} requestBody
+ * @property {number} status
+ * @property {Record<string, string | null>} responseHeaders
+ * @property {unknown} responseBody
+ */
+
+/**
+ * @template {HTMLElement} T
+ * @param {string} id
+ * @param {new () => T} ctor
+ * @returns {T}
+ */
+function requireEl(id, ctor) {
+  const el = document.getElementById(id);
+  if (!(el instanceof ctor)) {
+    throw new Error(`Missing required element #${id}`);
+  }
+  return el;
+}
+
+/**
+ * @returns {boolean}
+ */
+function initEmbedBridge() {
+  const params = new URLSearchParams(window.location.search);
+  let isFramed = false;
+  try {
+    isFramed = window.self !== window.top;
+  } catch {
+    isFramed = true;
+  }
+  const isEmbed = params.get("embed") === "1" || isFramed;
+  if (!isEmbed) {
+    return false;
+  }
+
+  document.documentElement.dataset.embed = "1";
+
+  let lastPostedHeight = 0;
+  let rafId = 0;
+
+  const emitHeight = () => {
+    rafId = 0;
+    const height = Math.ceil(document.documentElement.scrollHeight);
+    if (height > 0 && height !== lastPostedHeight) {
+      lastPostedHeight = height;
+      window.parent.postMessage({ type: "aifocus:lab-height", height }, "*");
+    }
+  };
+
+  const scheduleEmit = () => {
+    if (rafId !== 0) {
+      return;
+    }
+    rafId = window.requestAnimationFrame(emitHeight);
+  };
+
+  if (typeof ResizeObserver === "function" && document.body) {
+    const ro = new ResizeObserver(scheduleEmit);
+    ro.observe(document.body);
+  }
+  window.addEventListener("load", scheduleEmit, { passive: true });
+  window.addEventListener("resize", scheduleEmit, { passive: true });
+  scheduleEmit();
+  return true;
+}
+
+initEmbedBridge();
+
+/**
+ * @type {{
+ *   sessionId: string | null,
+ *   token: string | null,
+ *   payload: TokenPayload | null,
+ *   maxCalls: number,
+ *   usedCalls: number,
+ *   expiresAt: number,
+ *   powRequired: boolean,
+ *   rateLimit: RateLimitStatus | null,
+ *   wireEntries: WireEntry[],
+ *   ttlTimerId: number | null,
+ * }}
+ */
 const state = {
   sessionId: null,
   token: null,
@@ -7,41 +129,54 @@ const state = {
   maxCalls: 0,
   usedCalls: 0,
   expiresAt: 0,
+  powRequired: false,
+  rateLimit: null,
   wireEntries: [],
   ttlTimerId: null,
 };
 
 const els = {
-  runStatus: document.getElementById("run-status"),
-  mintForm: document.getElementById("mint-form"),
-  inferForm: document.getElementById("infer-form"),
-  inputMaxCalls: document.getElementById("input-max-calls"),
-  inputTtlSec: document.getElementById("input-ttl-sec"),
-  selectMode: document.getElementById("select-mode"),
-  inputPrompt: document.getElementById("input-prompt"),
-  btnMintCustom: document.getElementById("btn-mint-custom"),
-  btnRefreshLedger: document.getElementById("btn-refresh-ledger"),
-  btnRunInfer: document.getElementById("btn-run-infer"),
-  btnSimTamper: document.getElementById("btn-sim-tamper"),
-  btnSimOrigin: document.getElementById("btn-sim-origin"),
-  btnSimUnauth: document.getElementById("btn-sim-unauth"),
-  btnTryMintInfer: document.getElementById("btn-try-mint-infer"),
-  btnTryExhaust: document.getElementById("btn-try-exhaust"),
-  btnTryAttacks: document.getElementById("btn-try-attacks"),
-  valSessionId: document.getElementById("val-session-id"),
-  valBoundOrigin: document.getElementById("val-bound-origin"),
-  valTokenId: document.getElementById("val-token-id"),
-  valTtlRemaining: document.getElementById("val-ttl-remaining"),
-  valQuotaRatio: document.getElementById("val-quota-ratio"),
-  quotaProgress: document.getElementById("quota-progress"),
-  lastHttpPill: document.getElementById("last-http-pill"),
-  downstreamOutput: document.getElementById("downstream-output"),
-  auditCount: document.getElementById("audit-count"),
-  auditTbody: document.getElementById("audit-tbody"),
-  wireLogCode: document.getElementById("wire-log-code"),
-  tokenDecodedCode: document.getElementById("token-decoded-code"),
+  runStatus: requireEl("run-status", HTMLElement),
+  mintForm: requireEl("mint-form", HTMLFormElement),
+  inferForm: requireEl("infer-form", HTMLFormElement),
+  togglePowGate: requireEl("toggle-pow-gate", HTMLInputElement),
+  valMintBudget: requireEl("val-mint-budget", HTMLElement),
+  inputMaxCalls: requireEl("input-max-calls", HTMLInputElement),
+  inputTtlSec: requireEl("input-ttl-sec", HTMLInputElement),
+  selectMode: requireEl("select-mode", HTMLSelectElement),
+  inputPrompt: requireEl("input-prompt", HTMLTextAreaElement),
+  btnMintCustom: requireEl("btn-mint-custom", HTMLButtonElement),
+  btnRefreshLedger: requireEl("btn-refresh-ledger", HTMLButtonElement),
+  btnRunInfer: requireEl("btn-run-infer", HTMLButtonElement),
+  btnSimTamper: requireEl("btn-sim-tamper", HTMLButtonElement),
+  btnSimOrigin: requireEl("btn-sim-origin", HTMLButtonElement),
+  btnSimUnauth: requireEl("btn-sim-unauth", HTMLButtonElement),
+  btnSimUpstreamDirect: requireEl("btn-sim-upstream-direct", HTMLButtonElement),
+  btnTryMintInfer: requireEl("btn-try-mint-infer", HTMLButtonElement),
+  btnTryExhaust: requireEl("btn-try-exhaust", HTMLButtonElement),
+  btnTryAttacks: requireEl("btn-try-attacks", HTMLButtonElement),
+  btnTryFalsify: requireEl("btn-try-falsify", HTMLButtonElement),
+  valSessionId: requireEl("val-session-id", HTMLElement),
+  valBoundOrigin: requireEl("val-bound-origin", HTMLElement),
+  valTokenId: requireEl("val-token-id", HTMLElement),
+  valTtlRemaining: requireEl("val-ttl-remaining", HTMLElement),
+  valQuotaRatio: requireEl("val-quota-ratio", HTMLElement),
+  quotaProgress: requireEl("quota-progress", HTMLProgressElement),
+  lastHttpPill: requireEl("last-http-pill", HTMLElement),
+  downstreamOutput: requireEl("downstream-output", HTMLElement),
+  auditCount: requireEl("audit-count", HTMLElement),
+  auditTbody: requireEl("audit-tbody", HTMLElement),
+  wireLogCode: requireEl("wire-log-code", HTMLElement),
+  tokenDecodedCode: requireEl("token-decoded-code", HTMLElement),
 };
 
+const utf8Encoder = new TextEncoder();
+
+/**
+ * @param {string} className
+ * @param {string} text
+ * @returns {HTMLSpanElement}
+ */
 function createSpan(className, text) {
   const span = document.createElement("span");
   if (className) {
@@ -51,10 +186,17 @@ function createSpan(className, text) {
   return span;
 }
 
+/**
+ * @param {string} message
+ */
 function setStatusText(message) {
   els.runStatus.textContent = message;
 }
 
+/**
+ * @param {string} segment
+ * @returns {Record<string, unknown>}
+ */
 function decodeBase64UrlJson(segment) {
   const padLen = (4 - (segment.length % 4)) % 4;
   const padded = segment.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
@@ -64,9 +206,13 @@ function decodeBase64UrlJson(segment) {
     bytes[i] = binary.charCodeAt(i);
   }
   const text = new TextDecoder("utf-8").decode(bytes);
-  return JSON.parse(text);
+  return /** @type {Record<string, unknown>} */ (JSON.parse(text));
 }
 
+/**
+ * @param {string} token
+ * @returns {string}
+ */
 function flipOneSignatureChar(token) {
   const parts = token.split(".");
   if (parts.length !== 3 || parts[2].length < 8) {
@@ -77,6 +223,68 @@ function flipOneSignatureChar(token) {
   const replacement = sig[idx] === "A" ? "B" : "A";
   const tamperedSig = sig.slice(0, idx) + replacement + sig.slice(idx + 1);
   return `${parts[0]}.${parts[1]}.${tamperedSig}`;
+}
+
+/**
+ * @param {Uint8Array} bytes
+ * @returns {number}
+ */
+function countLeadingZeroBits(bytes) {
+  let bits = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte === 0) {
+      bits += 8;
+      continue;
+    }
+    for (let mask = 0x80; mask > 0; mask >>= 1) {
+      if ((byte & mask) === 0) {
+        bits += 1;
+      } else {
+        return bits;
+      }
+    }
+  }
+  return bits;
+}
+
+/**
+ * @param {string} nonce
+ * @param {number} difficultyBits
+ * @returns {Promise<{ solution: string, attempts: number, elapsedMs: number, leadingZeroBits: number }>}
+ */
+async function solvePowInBrowser(nonce, difficultyBits) {
+  const started = performance.now();
+  for (let i = 0; i < 400_000; i++) {
+    const solution = i.toString(36);
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", utf8Encoder.encode(`${nonce}:${solution}`)),
+    );
+    const zeroBits = countLeadingZeroBits(digest);
+    if (zeroBits >= difficultyBits) {
+      return {
+        solution,
+        attempts: i + 1,
+        elapsedMs: Math.round(performance.now() - started),
+        leadingZeroBits: zeroBits,
+      };
+    }
+  }
+  throw new Error(`Browser PoW solver exceeded iteration cap for ${difficultyBits} bits`);
+}
+
+/**
+ * @param {RateLimitStatus | null | undefined} rateLimit
+ */
+function renderRateLimitStatus(rateLimit) {
+  if (!rateLimit) {
+    return;
+  }
+  state.rateLimit = rateLimit;
+  state.powRequired = Boolean(rateLimit.powRequired);
+  els.togglePowGate.checked = state.powRequired;
+  const powLabel = state.powRequired ? "PoW ON" : "PoW OFF";
+  els.valMintBudget.textContent = `Mint window: ${rateLimit.mintCount}/${rateLimit.maxMints} (${rateLimit.windowSec}s) · ${powLabel}`;
 }
 
 function updateTtlDisplay() {
@@ -94,10 +302,10 @@ function updateTtlDisplay() {
 
 function ensureTtlTimer() {
   if (state.ttlTimerId !== null) {
-    clearInterval(state.ttlTimerId);
+    window.clearInterval(state.ttlTimerId);
   }
   updateTtlDisplay();
-  state.ttlTimerId = setInterval(updateTtlDisplay, 1000);
+  state.ttlTimerId = window.setInterval(updateTtlDisplay, 1000);
 }
 
 function updateSessionUi() {
@@ -120,6 +328,11 @@ function updateSessionUi() {
   renderDecodedToken();
 }
 
+/**
+ * @param {Node} container
+ * @param {string} source
+ * @param {"auto" | "js" | "json" | "sql" | "wire" | "plain"} lang
+ */
 function appendTokens(container, source, lang) {
   for (const token of tokenizeCode(source, lang)) {
     if (token.type === "plain") {
@@ -158,7 +371,7 @@ function renderDecodedToken() {
     frag.appendChild(
       createSpan(
         "hl-cm",
-        "\n\n// Signature Note\n// Verified inside QuotaLedger DO via SubtleCrypto HMAC-SHA256 using DO-only hmac_secret.",
+        "\n\n// Signature Note\n// Verified inside QuotaLedger DO via SubtleCrypto HMAC-SHA256 BEFORE JSON decode.",
       ),
     );
   } catch (err) {
@@ -169,6 +382,9 @@ function renderDecodedToken() {
   els.tokenDecodedCode.dataset.highlighted = "true";
 }
 
+/**
+ * @param {AuditEntry[] | undefined} auditLog
+ */
 function renderAuditLog(auditLog) {
   const entries = Array.isArray(auditLog) ? auditLog : [];
   els.auditCount.textContent = `${entries.length} event${entries.length === 1 ? "" : "s"}`;
@@ -209,6 +425,10 @@ function renderAuditLog(auditLog) {
   els.auditTbody.replaceChildren(...rows);
 }
 
+/**
+ * @param {number} status
+ * @param {string} codeLabel
+ */
 function renderHttpPill(status, codeLabel) {
   els.lastHttpPill.textContent = `HTTP ${status} · ${codeLabel}`;
   if (status >= 200 && status < 300) {
@@ -220,7 +440,12 @@ function renderHttpPill(status, codeLabel) {
   }
 }
 
+/**
+ * @param {number} status
+ * @param {Record<string, any>} payload
+ */
 function renderDownstreamOutput(status, payload) {
+  /** @type {Node[]} */
   const children = [];
 
   if (status >= 200 && status < 300 && payload.analysis) {
@@ -231,6 +456,34 @@ function renderDownstreamOutput(status, payload) {
     const summary = document.createElement("p");
     summary.className = "output-summary";
     summary.textContent = payload.analysis.summary;
+
+    children.push(title, summary);
+
+    if (payload.upstreamHop) {
+      const trace = document.createElement("div");
+      trace.className = "upstream-trace";
+
+      const clientHop = document.createElement("div");
+      clientHop.className = "hop-box";
+      const clientLabel = document.createElement("span");
+      clientLabel.className = "hop-label";
+      clientLabel.textContent = "Browser → Edge Proxy";
+      const clientDetail = document.createElement("div");
+      clientDetail.textContent = `Auth: Bearer KBP+JWT (TTL ${state.payload ? state.payload.exp - state.payload.iat : 0}s) · X-Upstream-Secret: absent`;
+      clientHop.append(clientLabel, clientDetail);
+
+      const upstreamHop = document.createElement("div");
+      upstreamHop.className = "hop-box hop-box-upstream";
+      const upLabel = document.createElement("span");
+      upLabel.className = "hop-label";
+      upLabel.textContent = "Edge Proxy → Protected Upstream";
+      const upDetail = document.createElement("div");
+      upDetail.textContent = `Injected: ${payload.upstreamHop.injectedHeader} (sha256:${payload.upstreamHop.secretSha256Prefix}…) · verified=${String(payload.upstreamHop.upstreamVerified)} · exposedToBrowser=${String(payload.upstreamHop.exposedToBrowser)}`;
+      upstreamHop.append(upLabel, upDetail);
+
+      trace.append(clientHop, upstreamHop);
+      children.push(trace);
+    }
 
     const signals = document.createElement("ul");
     signals.className = "signal-list";
@@ -249,7 +502,7 @@ function renderDownstreamOutput(status, payload) {
       recs.appendChild(li);
     }
 
-    children.push(title, summary, signals, recs);
+    children.push(signals, recs);
   } else if (status >= 200 && status < 300 && payload.sessionId) {
     const title = document.createElement("p");
     title.className = "output-title is-ok";
@@ -257,7 +510,10 @@ function renderDownstreamOutput(status, payload) {
 
     const summary = document.createElement("p");
     summary.className = "output-summary";
-    summary.textContent = `Minted ${payload.maxCalls}-call capability token bound to ${payload.payload?.org ?? payload.allowedOrigin}. Remaining quota: ${payload.remainingCalls}/${payload.maxCalls}.`;
+    const powNote = payload.powVerified
+      ? ` PoW verified (${payload.powLeadingZeroBits} leading zero bits).`
+      : "";
+    summary.textContent = `Minted ${payload.maxCalls}-call capability token bound to ${payload.payload?.org ?? payload.allowedOrigin}. Remaining quota: ${payload.remainingCalls}/${payload.maxCalls}.${powNote}`;
 
     children.push(title, summary);
   } else {
@@ -275,6 +531,9 @@ function renderDownstreamOutput(status, payload) {
   els.downstreamOutput.replaceChildren(...children);
 }
 
+/**
+ * @param {WireEntry} entry
+ */
 function appendWireEntry(entry) {
   state.wireEntries.unshift(entry);
   if (state.wireEntries.length > 10) {
@@ -326,8 +585,17 @@ function appendWireEntry(entry) {
   els.wireLogCode.dataset.highlighted = "true";
 }
 
+/**
+ * @param {string} method
+ * @param {string} path
+ * @param {Record<string, string>} headers
+ * @param {Record<string, unknown> | null} bodyObj
+ * @returns {Promise<{ status: number, data: Record<string, any> }>}
+ */
 async function apiExchange(method, path, headers, bodyObj) {
+  /** @type {Record<string, string>} */
   const reqHeaders = { ...headers };
+  /** @type {RequestInit} */
   const fetchInit = {
     method,
     headers: reqHeaders,
@@ -338,12 +606,21 @@ async function apiExchange(method, path, headers, bodyObj) {
   }
 
   const response = await fetch(path, fetchInit);
-  const responseBody = await response.json();
+  const rawText = await response.text();
+  /** @type {Record<string, any>} */
+  let responseBody;
+  try {
+    responseBody = rawText.length > 0 ? JSON.parse(rawText) : {};
+  } catch {
+    responseBody = {
+      ok: false,
+      error: "non_json_response",
+      reason: rawText.slice(0, 240) || `HTTP ${response.status} non-JSON response`,
+    };
+  }
 
-  const loggedHeaders = {
-    Origin: window.location.origin,
-    ...reqHeaders,
-  };
+  /** @type {Record<string, string>} */
+  const loggedHeaders = method === "GET" ? { ...reqHeaders } : { Origin: window.location.origin, ...reqHeaders };
   if (loggedHeaders.Authorization && loggedHeaders.Authorization.length > 64) {
     const tokenPart = loggedHeaders.Authorization;
     loggedHeaders.Authorization = `${tokenPart.slice(0, 46)}…${tokenPart.slice(-16)}`;
@@ -358,18 +635,53 @@ async function apiExchange(method, path, headers, bodyObj) {
     status: response.status,
     responseHeaders: {
       "Cache-Control": response.headers.get("Cache-Control"),
+      "Retry-After": response.headers.get("Retry-After"),
       "X-Content-Type-Options": response.headers.get("X-Content-Type-Options"),
     },
     responseBody,
   });
 
+  if (responseBody && typeof responseBody.rateLimit === "object") {
+    renderRateLimitStatus(responseBody.rateLimit);
+  }
+
   return { status: response.status, data: responseBody };
 }
 
-async function mintSession({ maxCalls, ttlSec, bindOrigin, updateActiveSession = true }) {
+/**
+ * @param {{
+ *   maxCalls: number,
+ *   ttlSec: number,
+ *   bindOrigin?: string,
+ *   updateActiveSession?: boolean,
+ *   skipPowSolve?: boolean,
+ * }} opts
+ */
+async function mintSession({
+  maxCalls,
+  ttlSec,
+  bindOrigin,
+  updateActiveSession = true,
+  skipPowSolve = false,
+}) {
+  /** @type {Record<string, unknown>} */
   const payload = { maxCalls, ttlSec };
   if (bindOrigin) {
     payload.bindOrigin = bindOrigin;
+  }
+
+  if (state.powRequired && !skipPowSolve) {
+    const chRes = await apiExchange("POST", "/api/session/challenge", {}, {});
+    if (chRes.status !== 200 || !chRes.data.challenge) {
+      return chRes;
+    }
+    const { challengeId, nonce, difficultyBits } = chRes.data.challenge;
+    setStatusText(`Solving ${difficultyBits}-bit SHA-256 PoW challenge in browser WebCrypto...`);
+    const solved = await solvePowInBrowser(nonce, difficultyBits);
+    payload.pow = { challengeId, solution: solved.solution };
+    setStatusText(
+      `Solved ${difficultyBits}-bit PoW in ${solved.elapsedMs}ms (${solved.attempts} hashes); minting session...`,
+    );
   }
 
   const { status, data } = await apiExchange("POST", "/api/session/mint", {}, payload);
@@ -384,14 +696,33 @@ async function mintSession({ maxCalls, ttlSec, bindOrigin, updateActiveSession =
     ensureTtlTimer();
     updateSessionUi();
     renderAuditLog(data.auditLog);
-    renderHttpPill(200, "minted");
+    renderHttpPill(200, data.powVerified ? "minted+pow" : "minted");
     renderDownstreamOutput(200, data);
+  } else if (status >= 400 && updateActiveSession) {
+    renderHttpPill(status, data.error ?? "mint_rejected");
+    renderDownstreamOutput(status, data);
   }
 
   return { status, data };
 }
 
-async function invokeProxyInfer({ token, prompt, mode, extraHeaders = {}, updateLedgerState = true }) {
+/**
+ * @param {{
+ *   token: string | null,
+ *   prompt: string,
+ *   mode: string,
+ *   extraHeaders?: Record<string, string>,
+ *   updateLedgerState?: boolean,
+ * }} opts
+ */
+async function invokeProxyInfer({
+  token,
+  prompt,
+  mode,
+  extraHeaders = {},
+  updateLedgerState = true,
+}) {
+  /** @type {Record<string, string>} */
   const headers = { ...extraHeaders };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -437,6 +768,18 @@ async function refreshLedger() {
   }
 }
 
+async function loadMintPolicy() {
+  try {
+    const response = await fetch("/api/session/mint-policy");
+    const data = await response.json();
+    if (response.ok && data.rateLimit) {
+      renderRateLimitStatus(data.rateLimit);
+    }
+  } catch {
+    // Non-fatal on initial load
+  }
+}
+
 function getFormInputs() {
   const maxCalls = Number.parseInt(els.inputMaxCalls.value, 10) || 3;
   const ttlSec = Number.parseInt(els.inputTtlSec.value, 10) || 120;
@@ -445,6 +788,9 @@ function getFormInputs() {
   return { maxCalls, ttlSec, mode, prompt };
 }
 
+/**
+ * @param {boolean} busy
+ */
 function setControlsBusy(busy) {
   const buttons = [
     els.btnMintCustom,
@@ -453,10 +799,13 @@ function setControlsBusy(busy) {
     els.btnSimTamper,
     els.btnSimOrigin,
     els.btnSimUnauth,
+    els.btnSimUpstreamDirect,
     els.btnTryMintInfer,
     els.btnTryExhaust,
     els.btnTryAttacks,
+    els.btnTryFalsify,
   ];
+  els.togglePowGate.disabled = busy;
   for (const btn of buttons) {
     if (busy) {
       btn.setAttribute("data-was-disabled", btn.disabled ? "1" : "0");
@@ -472,6 +821,10 @@ function setControlsBusy(busy) {
   }
 }
 
+/**
+ * @param {string} statusMessage
+ * @param {() => Promise<void>} fn
+ */
 async function runWithBusy(statusMessage, fn) {
   setControlsBusy(true);
   setStatusText(statusMessage);
@@ -485,12 +838,35 @@ async function runWithBusy(statusMessage, fn) {
   }
 }
 
+els.togglePowGate.addEventListener("change", () => {
+  const desired = els.togglePowGate.checked;
+  void runWithBusy(
+    desired
+      ? "Enabling 14-bit SHA-256 PoW gate in MintRateLimiter DO..."
+      : "Disabling PoW gate in MintRateLimiter DO...",
+    async () => {
+      const res = await apiExchange("POST", "/api/session/mint-policy", {}, { powRequired: desired });
+      if (res.status === 200 && res.data.rateLimit) {
+        renderRateLimitStatus(res.data.rateLimit);
+        setStatusText(
+          desired
+            ? "PoW gate enabled: /api/session/mint now requires a single-use 14-bit SHA-256 proof."
+            : "PoW gate disabled: /api/session/mint uses Origin allowlist + global rate window.",
+        );
+      } else {
+        els.togglePowGate.checked = !desired;
+        setStatusText(`Failed to update PoW policy (HTTP ${res.status}).`);
+      }
+    },
+  );
+});
+
 els.mintForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const { maxCalls, ttlSec } = getFormInputs();
   void runWithBusy("Minting session token in QuotaLedger Durable Object...", async () => {
     const res = await mintSession({ maxCalls, ttlSec });
-    if (res.status === 200) {
+    if (res.status === 200 && res.data.sessionId) {
       setStatusText(`Minted ${res.data.maxCalls}-call session (${res.data.sessionId.slice(0, 8)}…).`);
     } else {
       setStatusText(`Mint failed with HTTP ${res.status}: ${res.data.error ?? "error"}`);
@@ -514,9 +890,9 @@ els.inferForm.addEventListener("submit", (event) => {
   void runWithBusy("Executing authenticated /api/proxy/infer call...", async () => {
     const res = await invokeProxyInfer({ token: state.token, prompt, mode });
     setStatusText(
-      res.status === 200
-        ? `Proxy call succeeded (HTTP 200). Quota ${res.data.quota.usedCalls}/${res.data.quota.maxCalls}.`
-        : `Proxy call rejected (HTTP ${res.status}: ${res.data.error}).`,
+      res.status === 200 && res.data.quota
+        ? `Proxy call succeeded (HTTP 200; upstream secret verified server-side). Quota ${res.data.quota.usedCalls}/${res.data.quota.maxCalls}.`
+        : `Proxy call rejected (HTTP ${res.status}: ${res.data.error ?? "error"}).`,
     );
   });
 });
@@ -525,9 +901,10 @@ els.btnSimTamper.addEventListener("click", () => {
   if (!state.token) {
     return;
   }
+  const activeToken = state.token;
   const { prompt, mode } = getFormInputs();
   void runWithBusy("Submitting 1-byte tampered HMAC signature...", async () => {
-    const tampered = flipOneSignatureChar(state.token);
+    const tampered = flipOneSignatureChar(activeToken);
     const res = await invokeProxyInfer({
       token: tampered,
       prompt,
@@ -548,7 +925,9 @@ els.btnSimOrigin.addEventListener("click", () => {
       updateActiveSession: false,
     });
     if (minted.status !== 200 || !minted.data.token) {
-      setStatusText(`Origin demo mint failed with HTTP ${minted.status}`);
+      renderHttpPill(minted.status, minted.data.error ?? "mint_rejected");
+      renderDownstreamOutput(minted.status, minted.data);
+      setStatusText(`Origin demo mint blocked with HTTP ${minted.status} (${minted.data.error ?? "error"}).`);
       return;
     }
     const res = await invokeProxyInfer({
@@ -574,14 +953,26 @@ els.btnSimUnauth.addEventListener("click", () => {
   });
 });
 
+els.btnSimUpstreamDirect.addEventListener("click", () => {
+  const { prompt, mode } = getFormInputs();
+  void runWithBusy("Calling /api/_upstream/infer directly from browser (no Worker secret)...", async () => {
+    const res = await apiExchange("POST", "/api/_upstream/infer", {}, { prompt, mode });
+    renderHttpPill(res.status, res.data.error ?? "rejected");
+    renderDownstreamOutput(res.status, res.data);
+    setStatusText(
+      `Direct upstream probe blocked with HTTP ${res.status} (${res.data.error ?? "rejected"}).`,
+    );
+  });
+});
+
 els.btnTryMintInfer.addEventListener("click", () => {
   const { prompt, mode } = getFormInputs();
   els.inputMaxCalls.value = "3";
   els.inputTtlSec.value = "120";
   void runWithBusy("Try 1: Minting 3-call token and executing first proxy call...", async () => {
     const minted = await mintSession({ maxCalls: 3, ttlSec: 120 });
-    if (minted.status !== 200) {
-      setStatusText(`Mint failed: HTTP ${minted.status}`);
+    if (minted.status !== 200 || !state.token) {
+      setStatusText(`Mint blocked: HTTP ${minted.status} (${minted.data.error ?? "error"})`);
       return;
     }
     const inferred = await invokeProxyInfer({
@@ -589,9 +980,13 @@ els.btnTryMintInfer.addEventListener("click", () => {
       prompt,
       mode,
     });
-    setStatusText(
-      `Try 1 complete: HTTP ${inferred.status} OK (${inferred.data.quota.usedCalls}/${inferred.data.quota.maxCalls} calls used).`,
-    );
+    if (inferred.status === 200 && inferred.data.quota) {
+      setStatusText(
+        `Try 1 complete: HTTP 200 OK (${inferred.data.quota.usedCalls}/${inferred.data.quota.maxCalls} calls used; X-Upstream-Secret injected server-side).`,
+      );
+    } else {
+      setStatusText(`Try 1 rejected: HTTP ${inferred.status} (${inferred.data.error ?? "error"}).`);
+    }
   });
 });
 
@@ -603,8 +998,8 @@ els.btnTryExhaust.addEventListener("click", () => {
       els.inputMaxCalls.value = "3";
       els.inputTtlSec.value = "120";
       const minted = await mintSession({ maxCalls: 3, ttlSec: 120 });
-      if (minted.status !== 200) {
-        setStatusText(`Mint failed: HTTP ${minted.status}`);
+      if (minted.status !== 200 || !state.token) {
+        setStatusText(`Mint blocked: HTTP ${minted.status} (${minted.data.error ?? "error"})`);
         return;
       }
     }
@@ -614,7 +1009,6 @@ els.btnTryExhaust.addEventListener("click", () => {
       await invokeProxyInfer({ token: state.token, prompt, mode });
     }
 
-    // One additional call past ceiling triggers atomic 429 quota_exceeded
     const finalRes = await invokeProxyInfer({ token: state.token, prompt, mode });
     setStatusText(
       `Try 2 complete: Quota exhausted (${state.usedCalls}/${state.maxCalls}); extra call returned HTTP ${finalRes.status} (${finalRes.data.error}).`,
@@ -626,7 +1020,13 @@ els.btnTryAttacks.addEventListener("click", () => {
   const { prompt, mode } = getFormInputs();
   void runWithBusy("Try 3: Running 403 origin mismatch & 401 signature tamper checks...", async () => {
     if (!state.token) {
-      await mintSession({ maxCalls: 3, ttlSec: 120 });
+      const initialMint = await mintSession({ maxCalls: 3, ttlSec: 120 });
+      if (initialMint.status !== 200 || !state.token) {
+        setStatusText(
+          `Try 3 halted: could not mint baseline token (HTTP ${initialMint.status}: ${initialMint.data.error ?? "error"}).`,
+        );
+        return;
+      }
     }
 
     const evilMint = await mintSession({
@@ -635,7 +1035,7 @@ els.btnTryAttacks.addEventListener("click", () => {
       bindOrigin: "https://evil.example",
       updateActiveSession: false,
     });
-    let originStatus = 0;
+    let originLabel = `mint ${evilMint.status}`;
     if (evilMint.status === 200 && evilMint.data.token) {
       const originRes = await invokeProxyInfer({
         token: evilMint.data.token,
@@ -643,7 +1043,7 @@ els.btnTryAttacks.addEventListener("click", () => {
         mode,
         updateLedgerState: false,
       });
-      originStatus = originRes.status;
+      originLabel = `HTTP ${originRes.status} (${originRes.data.error ?? "origin_denied"})`;
     }
 
     const tampered = flipOneSignatureChar(state.token);
@@ -655,15 +1055,48 @@ els.btnTryAttacks.addEventListener("click", () => {
     });
 
     setStatusText(
-      `Try 3 complete: Origin mismatch -> HTTP ${originStatus} (origin_denied); 1-byte tamper -> HTTP ${tamperRes.status} (${tamperRes.data.error}).`,
+      `Try 3 complete: Origin mismatch -> ${originLabel}; 1-byte tamper -> HTTP ${tamperRes.status} (${tamperRes.data.error}).`,
     );
   });
 });
 
+els.btnTryFalsify.addEventListener("click", () => {
+  const { prompt, mode } = getFormInputs();
+  void runWithBusy("Try 4: Probing direct upstream block (403) and MintRateLimiter cap (429)...", async () => {
+    const directRes = await apiExchange("POST", "/api/_upstream/infer", {}, { prompt, mode });
+    let limitRes = null;
+    for (let i = 0; i < 8; i++) {
+      const probe = await mintSession({
+        maxCalls: 1,
+        ttlSec: 30,
+        updateActiveSession: false,
+        skipPowSolve: state.powRequired,
+      });
+      limitRes = probe;
+      if (probe.status !== 200) {
+        break;
+      }
+    }
+    if (limitRes) {
+      renderHttpPill(limitRes.status, limitRes.data.error ?? "minted");
+      renderDownstreamOutput(limitRes.status, limitRes.data);
+      setStatusText(
+        `Try 4 complete: direct upstream -> HTTP ${directRes.status} (${directRes.data.error}); mint burst -> HTTP ${limitRes.status} (${limitRes.data.error ?? "ok"}).`,
+      );
+    }
+  });
+});
+
 for (const codeEl of document.querySelectorAll("pre.blueprint-code code")) {
-  highlightElement(codeEl, undefined, "js");
+  if (codeEl instanceof HTMLElement) {
+    highlightElement(codeEl, undefined, "js");
+  }
 }
-highlightElement(document.getElementById("contract-code"), undefined, "sql");
+const contractCode = document.getElementById("contract-code");
+if (contractCode instanceof HTMLElement) {
+  highlightElement(contractCode, undefined, "sql");
+}
 highlightElement(els.wireLogCode, undefined, "wire");
 
 updateSessionUi();
+void loadMintPolicy();

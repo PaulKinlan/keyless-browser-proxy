@@ -58,7 +58,7 @@ export function applyStaticAssetHeaders(
 
   if (isHtml) {
     headers.set("Content-Security-Policy", HTML_CSP);
-    headers.set("Permissions-Policy", "interest-cohort=()");
+    headers.set("Permissions-Policy", "camera=(), geolocation=(), microphone=()");
     headers.set("Cache-Control", "no-cache");
   } else if (isNoCacheAssetPath(pathname)) {
     headers.set("Cache-Control", "no-cache");

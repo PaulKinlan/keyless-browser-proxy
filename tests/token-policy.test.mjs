@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  countLeadingZeroBits,
+  executeProtectedUpstreamInference,
   generateEphemeralSecret,
   generateSyntheticAnalysis,
   isOriginAllowed,
@@ -9,6 +11,8 @@ import {
   mintSessionToken,
   normalizeCanonicalOrigin,
   parseUnverifiedTokenPayload,
+  solvePowChallenge,
+  verifyPowSolution,
   verifySessionToken,
 } from "../src/token-policy.ts";
 
@@ -236,4 +240,124 @@ test("generateSyntheticAnalysis produces deterministic structured output across 
   const summary = generateSyntheticAnalysis(prompt, "token-summary");
   assert.equal(summary.mode, "token-summary");
   assert.ok(summary.recommendations.length >= 3);
+});
+
+test("verifySessionToken verifies HMAC signature BEFORE parsing payload JSON or claim types", async () => {
+  const nowSec = 1_796_000_000;
+  const minted = await mintSessionToken({
+    sessionId: "sess_sig_first_1",
+    origin: "https://aifoc.us",
+    maxCalls: 3,
+    ttlSec: 120,
+    hmacSecret: TEST_SECRET,
+    nowSec,
+  });
+  const [headerB64, , sigB64] = minted.token.split(".");
+
+  // Corrupted non-JSON payload with old signature must return invalid_signature, NOT malformed_token
+  const garbagePayload = Buffer.from("{not-valid-json", "utf8").toString("base64url");
+  const res1 = await verifySessionToken({
+    token: `${headerB64}.${garbagePayload}.${sigB64}`,
+    expectedOrigin: "https://aifoc.us",
+    hmacSecret: TEST_SECRET,
+    nowSec: nowSec + 5,
+  });
+  assert.equal(res1.ok, false);
+  if (!res1.ok) {
+    assert.equal(res1.code, "invalid_signature");
+  }
+
+  // Invalid claim type (max: 0) with forged signature must return invalid_signature, NOT malformed_token
+  const badClaimPayload = Buffer.from(
+    JSON.stringify({ ...minted.payload, max: 0 }),
+    "utf8",
+  ).toString("base64url");
+  const res2 = await verifySessionToken({
+    token: `${headerB64}.${badClaimPayload}.${sigB64}`,
+    expectedOrigin: "https://aifoc.us",
+    hmacSecret: TEST_SECRET,
+    nowSec: nowSec + 5,
+  });
+  assert.equal(res2.ok, false);
+  if (!res2.ok) {
+    assert.equal(res2.code, "invalid_signature");
+  }
+
+  // Future iat beyond clock skew returns token_not_yet_valid
+  const futureCheck = await verifySessionToken({
+    token: minted.token,
+    expectedOrigin: "https://aifoc.us",
+    hmacSecret: TEST_SECRET,
+    nowSec: nowSec - 120,
+  });
+  assert.equal(futureCheck.ok, false);
+  if (!futureCheck.ok) {
+    assert.equal(futureCheck.code, "token_not_yet_valid");
+  }
+});
+
+test("SHA-256 Proof-of-Work solver and verifier enforce leading zero bit difficulty", async () => {
+  assert.equal(countLeadingZeroBits(new Uint8Array([0x00, 0x0f])), 12);
+  assert.equal(countLeadingZeroBits(new Uint8Array([0x00, 0x03])), 14);
+
+  const nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const solved = await solvePowChallenge(nonce, 10);
+  assert.ok(solved.leadingZeroBits >= 10);
+  assert.ok(solved.attempts >= 1);
+
+  const valid = await verifyPowSolution(nonce, solved.solution, 10);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.digestHex, solved.digestHex);
+
+  const wrongNonce = await verifyPowSolution("0000000000000000", solved.solution, 16);
+  assert.equal(wrongNonce.ok, false);
+});
+
+test("executeProtectedUpstreamInference rejects missing/invalid secret and verifies Worker-injected secret", async () => {
+  const expectedSecret = "kbp_upstream_test_secret_0123456789abcdef";
+
+  const noSecretReq = new Request("https://upstream.internal/api/_upstream/infer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: "check secret", mode: "risk-audit" }),
+  });
+  const missingRes = await executeProtectedUpstreamInference(noSecretReq, expectedSecret);
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.status, 403);
+  if (!missingRes.ok) {
+    assert.equal(missingRes.error, "upstream_secret_required");
+  }
+
+  const wrongSecretReq = new Request("https://upstream.internal/api/_upstream/infer", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Upstream-Secret": "wrong-secret",
+    },
+    body: JSON.stringify({ prompt: "check secret", mode: "risk-audit" }),
+  });
+  const invalidRes = await executeProtectedUpstreamInference(wrongSecretReq, expectedSecret);
+  assert.equal(invalidRes.ok, false);
+  assert.equal(invalidRes.status, 403);
+  if (!invalidRes.ok) {
+    assert.equal(invalidRes.error, "upstream_secret_invalid");
+  }
+
+  const validReq = new Request("https://upstream.internal/api/_upstream/infer", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Upstream-Secret": expectedSecret,
+    },
+    body: JSON.stringify({ prompt: "Evaluate static API key risk.", mode: "risk-audit" }),
+  });
+  const okRes = await executeProtectedUpstreamInference(validReq, expectedSecret);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.upstreamHop.injectedHeader, "X-Upstream-Secret");
+    assert.equal(okRes.upstreamHop.upstreamVerified, true);
+    assert.equal(okRes.upstreamHop.exposedToBrowser, false);
+    assert.equal(okRes.upstreamHop.secretSha256Prefix.length, 12);
+    assert.ok(!JSON.stringify(okRes).includes(expectedSecret));
+  }
 });

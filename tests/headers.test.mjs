@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   HTML_CSP,
   applyStaticAssetHeaders,
@@ -8,7 +9,7 @@ import {
 } from "../src/headers.ts";
 import { isOriginAllowed } from "../src/token-policy.ts";
 
-test("HTML_CSP permits aifoc.us and localhost frame-ancestors and removes X-Frame-Options", () => {
+test("HTML_CSP permits aifoc.us and localhost frame-ancestors, removes X-Frame-Options, and omits interest-cohort", () => {
   assert.match(
     HTML_CSP,
     /frame-ancestors 'self' https:\/\/aifoc\.us https:\/\/\*\.aifoc\.us http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/,
@@ -29,6 +30,22 @@ test("HTML_CSP permits aifoc.us and localhost frame-ancestors and removes X-Fram
   assert.equal(htmlRes.headers.get("x-frame-options"), null);
   assert.equal(htmlRes.headers.get("cache-control"), "no-cache");
   assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
+  const permPolicy = htmlRes.headers.get("permissions-policy") ?? "";
+  assert.doesNotMatch(permPolicy, /interest-cohort/i);
+  assert.equal(permPolicy, "camera=(), geolocation=(), microphone=()");
+});
+
+test("index.html uses responsive @container diagram with zero <text> in <svg> and safe external links", () => {
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /class="diagram-card"/);
+  assert.doesNotMatch(html, /<svg[\s\S]*?<text[\s>]/i);
+
+  const externalLinks = html.match(/<a\b[^>]*href="https?:\/\/[^"]+"[^>]*>/gi) ?? [];
+  assert.ok(externalLinks.length >= 6);
+  for (const tag of externalLinks) {
+    assert.match(tag, /target="_blank"/i, `External link missing target=_blank: ${tag}`);
+    assert.match(tag, /rel="noopener noreferrer"/i, `External link missing rel=noopener noreferrer: ${tag}`);
+  }
 });
 
 test("Static assets (/, /index.html, /styles.css, /app.js, /lib/*.js) return Cache-Control: no-cache", () => {
