@@ -107,6 +107,14 @@ export class QuotaLedger extends DurableObject<Env> {
     return this.store.getLedger();
   }
 
+  async getAuthorizedLedger(input: {
+    token: string;
+    expectedOrigin?: string;
+    nowSec?: number;
+  }) {
+    return this.store.getAuthorizedLedger(input);
+  }
+
   override async alarm(): Promise<void> {
     const result = await this.store.handleAlarm();
     console.log(JSON.stringify({ event: "quota_ledger_alarm", ...result }));
@@ -613,17 +621,40 @@ export default {
           );
         }
 
-        const stub = getLedgerStub(env, sessionId);
-        const ledger = await stub.getLedger();
-        if (!ledger.found) {
+        const authHeader = request.headers.get("Authorization");
+        if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
           return jsonResponse(
-            { ok: false, error: "session_not_found", reason: "Session ledger not found" },
-            404,
+            {
+              ok: false,
+              error: "missing_token",
+              reason: "GET /api/session/:id/ledger requires Authorization: Bearer <session-token>",
+            },
+            401,
+            request,
+          );
+        }
+        const token = authHeader.slice(7).trim();
+        if (!token) {
+          return jsonResponse(
+            { ok: false, error: "missing_token", reason: "Authorization Bearer token is empty" },
+            401,
             request,
           );
         }
 
-        return jsonResponse({ ok: true, ...ledger }, 200, request);
+        const originHeader = request.headers.get("Origin");
+        const expectedOrigin = originHeader && originHeader.trim().length > 0 ? originHeader.trim() : undefined;
+        if (expectedOrigin !== undefined && !isOriginAllowed(expectedOrigin)) {
+          return jsonResponse(
+            { ok: false, error: "origin_denied", reason: `Origin "${expectedOrigin}" is not allowed` },
+            403,
+            request,
+          );
+        }
+
+        const stub = getLedgerStub(env, sessionId);
+        const ledgerRes = await stub.getAuthorizedLedger({ token, expectedOrigin });
+        return jsonResponse(ledgerRes, ledgerRes.status, request);
       }
 
       if (pathname.startsWith("/api/")) {

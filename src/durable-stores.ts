@@ -439,6 +439,66 @@ export class QuotaLedgerStore {
     };
   }
 
+  async getAuthorizedLedger(input: {
+    token: string;
+    expectedOrigin?: string;
+    nowSec?: number;
+  }): Promise<
+    | ({ ok: true; status: 200 } & Extract<LedgerResult, { found: true }>)
+    | { ok: false; status: 401 | 403 | 404; error: string; reason: string }
+  > {
+    this.ensureSchema();
+    const session = this.readSessionRow();
+    if (!session) {
+      return {
+        ok: false,
+        status: 404,
+        error: "session_not_found",
+        reason: "Session ledger not found",
+      };
+    }
+
+    const nowSec = typeof input.nowSec === "number" ? input.nowSec : Math.floor(Date.now() / 1000);
+    const verification = await verifySessionToken({
+      token: input.token,
+      expectedOrigin: input.expectedOrigin,
+      hmacSecret: session.hmac_secret,
+      nowSec,
+    });
+    if (!verification.ok) {
+      return {
+        ok: false,
+        status: verification.code === "origin_denied" ? 403 : 401,
+        error: verification.code,
+        reason: verification.reason,
+      };
+    }
+
+    if (verification.payload.sid !== session.session_id) {
+      return {
+        ok: false,
+        status: 401,
+        error: "session_mismatch",
+        reason: "Bearer token sid does not match requested session ledger",
+      };
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      found: true,
+      sessionId: session.session_id,
+      allowedOrigin: session.allowed_origin,
+      maxCalls: session.max_calls,
+      usedCalls: session.used_calls,
+      remainingCalls: Math.max(0, session.max_calls - session.used_calls),
+      ttlSec: session.ttl_sec,
+      createdAt: session.created_at,
+      expiresAt: session.expires_at,
+      auditLog: this.readAuditRows(),
+    };
+  }
+
   async handleAlarm(nowSec = Math.floor(Date.now() / 1000)): Promise<{ cleanedUp: boolean }> {
     this.ensureSchema();
     const session = this.readSessionRow();

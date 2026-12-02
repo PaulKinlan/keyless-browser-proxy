@@ -76,6 +76,24 @@ test("QuotaLedgerStore enforces atomic SQLite quota cap under concurrent bursts 
   assert.equal(okCount, 3);
   assert.equal(limitedCount, 2);
 
+  // Authorized ledger read requires the session's valid HMAC-signed Bearer token
+  const unauthorizedLedger = await store.getAuthorizedLedger({
+    token: "forged.token.value",
+    nowSec: nowSec + 15,
+  });
+  assert.equal(unauthorizedLedger.ok, false);
+  assert.equal(unauthorizedLedger.status, 401);
+
+  const authorizedLedger = await store.getAuthorizedLedger({
+    token: minted.token,
+    nowSec: nowSec + 15,
+  });
+  assert.equal(authorizedLedger.ok, true);
+  if (authorizedLedger.ok) {
+    assert.equal(authorizedLedger.usedCalls, 3);
+    assert.equal(authorizedLedger.remainingCalls, 0);
+  }
+
   // Alarm before expiration should NOT delete state
   const earlyAlarm = await store.handleAlarm(nowSec + 60);
   assert.equal(earlyAlarm.cleanedUp, false);

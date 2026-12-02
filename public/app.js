@@ -156,6 +156,7 @@ const els = {
   btnTryExhaust: requireEl("btn-try-exhaust", HTMLButtonElement),
   btnTryAttacks: requireEl("btn-try-attacks", HTMLButtonElement),
   btnTryFalsify: requireEl("btn-try-falsify", HTMLButtonElement),
+  liveTelemetryPill: requireEl("live-telemetry-pill", HTMLElement),
   valSessionId: requireEl("val-session-id", HTMLElement),
   valBoundOrigin: requireEl("val-bound-origin", HTMLElement),
   valTokenId: requireEl("val-token-id", HTMLElement),
@@ -749,13 +750,13 @@ async function invokeProxyInfer({
 }
 
 async function refreshLedger() {
-  if (!state.sessionId) {
+  if (!state.sessionId || !state.token) {
     return;
   }
   const { status, data } = await apiExchange(
     "GET",
     `/api/session/${encodeURIComponent(state.sessionId)}/ledger`,
-    {},
+    { Authorization: `Bearer ${state.token}` },
     null,
   );
   if (status === 200 && data.ok) {
@@ -765,18 +766,34 @@ async function refreshLedger() {
     updateSessionUi();
     renderAuditLog(data.auditLog);
     renderHttpPill(200, "ledger");
+  } else {
+    renderHttpPill(status, data.error ?? "ledger_denied");
+    renderDownstreamOutput(status, data);
   }
 }
 
 async function loadMintPolicy() {
   try {
-    const response = await fetch("/api/session/mint-policy");
-    const data = await response.json();
-    if (response.ok && data.rateLimit) {
-      renderRateLimitStatus(data.rateLimit);
+    const [policyRes, healthRes] = await Promise.all([
+      fetch("/api/session/mint-policy"),
+      fetch("/api/health"),
+    ]);
+    const policyData = await policyRes.json();
+    const healthData = await healthRes.json();
+    if (policyRes.ok && policyData.rateLimit) {
+      renderRateLimitStatus(policyData.rateLimit);
+    }
+    if (healthRes.ok && healthData.ok) {
+      const prefix = typeof healthData.upstreamSecretSha256Prefix === "string"
+        ? healthData.upstreamSecretSha256Prefix
+        : "unconfigured";
+      const mintSummary = policyData.rateLimit
+        ? `${policyData.rateLimit.mintCount}/${policyData.rateLimit.maxMints} mints`
+        : "active";
+      els.liveTelemetryPill.textContent = `Worker secret sha256:${prefix}… · ${mintSummary}`;
     }
   } catch {
-    // Non-fatal on initial load
+    els.liveTelemetryPill.textContent = "Telemetry: offline";
   }
 }
 
