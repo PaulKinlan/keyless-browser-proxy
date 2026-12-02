@@ -476,7 +476,8 @@ h4 {
   font-size: 0.9rem;
   line-height: 1.3;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-node-broker .arch-node-title {
@@ -508,7 +509,8 @@ h4 {
   border: 1px solid var(--hairline);
   color: var(--ink);
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-code-allow {
@@ -539,7 +541,8 @@ h4 {
 .arch-footnote,
 .arch-note,
 .arch-worker-desc {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-bullets code,
@@ -614,7 +617,9 @@ h4 {
   border-radius: 4px;
   font-family: var(--font-mono);
   font-size: 0.72rem;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  flex-shrink: 0;
+  overflow-wrap: normal;
 }
 
 .arch-worker-bar {
@@ -659,7 +664,7 @@ h4 {
   }
 }
 
-@container arch-diagram (min-width: 880px) {
+@container arch-diagram (min-width: 960px) {
   .arch-flow {
     grid-template-columns: minmax(175px, 0.9fr) auto minmax(265px, 1.35fr) auto minmax(215px, 1.05fr);
     align-items: stretch;
@@ -729,7 +734,8 @@ h4 {
   border-radius: 999px;
   padding: 0.25rem 0.75rem;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 /* Workbench Grid */
@@ -920,7 +926,8 @@ textarea {
   font-family: var(--font-mono);
   font-size: 0.74rem;
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .hop-box-upstream {
@@ -1002,7 +1009,8 @@ textarea {
 .kv-value {
   display: block;
   font-size: 0.8rem;
-  word-break: break-all;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .quota-meter-wrap {
@@ -1032,6 +1040,9 @@ progress {
   padding: 0.2rem 0.6rem;
   border-radius: 999px;
   border: 1px solid var(--hairline);
+  white-space: nowrap;
+  flex-shrink: 0;
+  overflow-wrap: normal;
 }
 
 .http-idle {
@@ -1126,11 +1137,14 @@ progress {
   gap: 0.5rem;
 }
 
-.table-scroll {
+.table-scroll,
+.table-wrap {
   max-block-size: 270px;
-  max-width: 100%;
+  max-inline-size: 100%;
   min-width: 0;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   border: 1px solid var(--hairline);
@@ -1149,7 +1163,6 @@ progress {
   padding: 0.48rem 0.6rem;
   border-block-end: 1px solid var(--hairline);
   vertical-align: top;
-  overflow-wrap: anywhere;
 }
 
 .audit-table thead th {
@@ -1159,6 +1172,28 @@ progress {
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: var(--ink-muted);
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.audit-table td {
+  overflow-wrap: break-word;
+  word-break: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-table td:nth-child(1),
+.audit-table td:nth-child(2),
+.audit-table td:nth-child(3) {
+  white-space: nowrap;
+}
+
+.audit-table td:nth-child(4) {
+  min-inline-size: 16rem;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .audit-table tbody tr:last-child td {
@@ -1229,14 +1264,15 @@ progress {
   font-size: 0.8rem;
   line-height: 1.55;
   border-radius: 6px;
-  overflow: auto;
-  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-inline-size: 100%;
   max-block-size: 380px;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .code-view code {
